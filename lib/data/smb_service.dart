@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:dart_smb2/dart_smb2.dart' as smb;
 
@@ -164,6 +165,12 @@ class SmbService {
       return await (timeout == null ? future : future.timeout(timeout));
     } on TimeoutException {
       throw const SmbFailure('操作超时：请确认 NAS 在线且 445 端口可达。');
+    } on SocketException {
+      throw const SmbFailure('无法连接到服务器：请检查地址、网络和 445 端口。');
+    } on OSError {
+      throw const SmbFailure('网络操作失败，请检查连接后重试。');
+    } on FormatException {
+      throw const SmbFailure('路径格式不正确。');
     } on smb.Smb2Exception catch (error) {
       switch (error.type) {
         case smb.Smb2ErrorType.auth:

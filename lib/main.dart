@@ -9,6 +9,7 @@ import 'data/clip_cache.dart';
 import 'data/config_store.dart';
 import 'data/connection_store.dart';
 import 'data/smb_service.dart';
+import 'ui/app_theme.dart';
 import 'ui/library_page.dart';
 import 'ui/login_page.dart';
 
@@ -56,21 +57,7 @@ class _MiCamReplayAppState extends State<MiCamReplayApp> {
   Widget build(BuildContext context) => MaterialApp(
     title: '米家回看',
     debugShowCheckedModeBanner: false,
-    theme: ThemeData(
-      useMaterial3: true,
-      brightness: Brightness.dark,
-      scaffoldBackgroundColor: const Color(0xFF14181D),
-      cardColor: const Color(0xFF1E242B),
-      colorScheme: const ColorScheme.dark(
-        primary: Color(0xFF43D6B3),
-        surface: Color(0xFF1E242B),
-        secondary: Color(0xFF43D6B3),
-      ),
-      inputDecorationTheme: const InputDecorationTheme(
-        border: OutlineInputBorder(),
-        isDense: true,
-      ),
-    ),
+    theme: buildAppTheme(),
     // 根视图跟随会话状态切换：断开连接不再依赖路由，天然回到登录页。
     home: AnimatedBuilder(
       animation: _session,
