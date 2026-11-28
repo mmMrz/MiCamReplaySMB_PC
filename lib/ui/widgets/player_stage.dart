@@ -5,11 +5,14 @@ import 'package:material_ui/material_ui.dart';
 import '../../app/player_controller.dart';
 import '../app_theme.dart';
 
-/// 播放舞台：2K 画面按 16:9 居中，叠加缺片提示、暂停按钮与定位缓冲遮罩。
+/// 播放舞台：2K 画面按 16:9 居中，叠加缺片提示、暂停按钮与加载指示。
 class PlayerStage extends StatefulWidget {
-  const PlayerStage({super.key, required this.player});
+  const PlayerStage({super.key, required this.player, this.scrubbing = false});
 
   final PlayerController player;
+
+  /// 拖动进度条预览期间为 true：此时隐藏中央播放键，避免挡住画面。
+  final bool scrubbing;
 
   @override
   State<PlayerStage> createState() => _PlayerStageState();
@@ -19,7 +22,9 @@ class _PlayerStageState extends State<PlayerStage> {
   late final PlayerController _player;
   late final Widget _surface;
 
-  /// 加载/跨片定位超过 180ms 才显示遮罩，避免缓存命中时遮罩闪一下。
+  /// 加载/跨片定位超过 300ms 才显示角落的小转圈，避免缓存命中时闪一下。
+  /// 只用一个不遮挡画面的小指示器，不要整屏遮黑：换段时旧画面继续可见，
+  /// 直到新片段真正出帧。
   Timer? _bufferTimer;
   bool _showBuffer = false;
 
@@ -42,7 +47,7 @@ class _PlayerStageState extends State<PlayerStage> {
   void _handlePlayerState() {
     final working = _player.isWorking && _player.error == null;
     if (working) {
-      _bufferTimer ??= Timer(const Duration(milliseconds: 180), () {
+      _bufferTimer ??= Timer(const Duration(milliseconds: 300), () {
         _bufferTimer = null;
         if (!mounted) return;
         if (_player.isWorking && _player.error == null) {
@@ -91,20 +96,33 @@ class _PlayerStageState extends State<PlayerStage> {
               ),
               IgnorePointer(
                 child: AnimatedOpacity(
-                  opacity: _showBuffer ? 1 : 0,
+                  opacity: _showBuffer && _player.error == null ? 1 : 0,
                   duration: const Duration(milliseconds: 140),
-                  child: Container(
-                    color: const Color(0xD905070A),
-                    alignment: Alignment.center,
-                    child: const SizedBox(
-                      width: 30,
-                      height: 30,
-                      child: CircularProgressIndicator(strokeWidth: 2.6),
+                  child: Align(
+                    alignment: Alignment.topRight,
+                    child: Padding(
+                      padding: const EdgeInsets.all(14),
+                      child: Container(
+                        width: 30,
+                        height: 30,
+                        padding: const EdgeInsets.all(7),
+                        decoration: BoxDecoration(
+                          color: AppColors.panel.withValues(alpha: 0.82),
+                          shape: BoxShape.circle,
+                          border: Border.all(color: AppColors.borderStrong),
+                        ),
+                        child: const CircularProgressIndicator(
+                          strokeWidth: 2.2,
+                        ),
+                      ),
                     ),
                   ),
                 ),
               ),
-              _CenterPlayOverlay(visible: paused, finished: _player.finished),
+              _CenterPlayOverlay(
+                visible: paused && !widget.scrubbing,
+                finished: _player.finished,
+              ),
               if (_player.notice != null)
                 Positioned(
                   top: 14,

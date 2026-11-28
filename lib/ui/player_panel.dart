@@ -42,6 +42,9 @@ class _PlayerPanelState extends State<PlayerPanel> {
   int? _scrubTarget;
   bool? _resumeAfterScrub;
 
+  /// 拖动预览期间为 true，用于隐藏画面中央的播放键。
+  bool _scrubbing = false;
+
   @override
   void initState() {
     super.initState();
@@ -70,6 +73,7 @@ class _PlayerPanelState extends State<PlayerPanel> {
   double get _seconds => _trackPreview ?? _player.timelineSeconds;
 
   void _startScrub(double seconds) {
+    _scrubbing = true;
     _resumeAfterScrub = _player.isPlaying;
     if (_player.isPlaying) _player.togglePlayback();
     _previewScrub(seconds);
@@ -95,7 +99,11 @@ class _PlayerPanelState extends State<PlayerPanel> {
     final resume = _resumeAfterScrub ?? _player.isPlaying;
     _resumeAfterScrub = null;
     await _player.seekTo(epoch, autoplay: resume);
-    if (mounted) setState(() => _trackPreview = null);
+    if (!mounted) return;
+    setState(() {
+      _trackPreview = null;
+      _scrubbing = false;
+    });
   }
 
   bool _handleKey(KeyEvent event) {
@@ -138,7 +146,9 @@ class _PlayerPanelState extends State<PlayerPanel> {
     animation: _player,
     builder: (context, _) => Column(
       children: [
-        Expanded(child: PlayerStage(player: _player)),
+        Expanded(
+          child: PlayerStage(player: _player, scrubbing: _scrubbing),
+        ),
         const SizedBox(height: 12),
         PlayerControls(
           player: _player,
