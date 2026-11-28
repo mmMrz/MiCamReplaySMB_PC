@@ -41,7 +41,7 @@ lib/domain/   纯函数：命名解析、时间轴、格式化
 lib/data/     SMB、缓存、配置、连接记录、播放引擎实现
 lib/app/      状态中心：会话、播放、模型、预取、下载回调
 lib/ui/       页面与 widgets/ 下的可复用部件
-test/         单元与架构测试（含 arch/ 检查 400 行、分层与硬编码）
+test/         单元与架构测试（含 arch/ 的分层与硬编码检查）
 tool/         调试脚本（debug_run.ps1）
 ```
 
@@ -75,7 +75,7 @@ D:\dev_src\flutter\bin\flutter.bat test
 D:\dev_src\flutter\bin\flutter.bat build windows --debug
 ```
 
-`test/` 覆盖命名/时间轴/格式化等纯函数的全部边界，缓存与配置的落盘/兜底/并发，连接记录的脱敏，以及播放状态机的装载、切段、空洞、重试、错误与缓存标记；`test/arch/structure_test.dart` 额外守住工程红线（单文件 ≤400 行、`lib/` 内无 `print`、不硬编码真实 MAC/IP、分层依赖方向、domain 不依赖 Flutter 与本地时区 API）。
+`test/` 覆盖命名/时间轴/格式化等纯函数的全部边界，缓存与配置的落盘/兜底/并发，连接记录的脱敏，以及播放状态机的装载、切段、空洞、重试、错误与缓存标记；`test/arch/structure_test.dart` 额外守住工程红线（`lib/` 内无 `print`、不硬编码真实 MAC/IP、分层依赖方向、domain 不依赖 Flutter 与本地时区 API）。
 
 ## 连接与配置
 
