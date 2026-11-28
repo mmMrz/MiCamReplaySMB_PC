@@ -7,8 +7,8 @@
 ## 功能
 
 - 直接连接 SMB 共享，不映射网络盘符。
-- 登录页记住最近连接，勾选后可自动连接上次的录像根目录。
-- 浏览录像根目录下的摄像头、月历与 24 格小时条，切换摄像头/日期/小时都是本地索引，瞬时响应。
+- 记住最近连接；上次存过录像根目录时，启动会自动重连并回到上次的摄像头（是否保存凭据由「记住连接」决定）。
+- 浏览录像根目录下的摄像头、月历与 24 格小时条。切换日期是本地数据、瞬时完成；切摄像头/切小时要向 NAS 列一次目录（走 SMB，NAS 正常时几百毫秒，期间只有状态文字，不锁界面）。
 - 整小时连续播放：播完自动接下一段，缺片跳过并提示"缺少约 N 秒录像"。
 - 播放控制：播放/暂停、←/→ 相对跳 10 秒、Home 回本小时开头、音量、时间轴拖动定位（拖动中 250 ms 取一帧预览，松手才定位）；暂停中拖动不会自动恢复播放。
 - 片段缓存：下载完成后原子落盘，顺序预取后段，命中不重复下载；设置页可设缓存上限、重新统计、清空缓存。
@@ -32,7 +32,7 @@
 - 语言：Dart **3.14.0**（SDK 约束 `^3.14.0`）
 - Windows 桌面端：Windows 10/11 x64；Windows runner 使用 Flutter 生成的 C++ 桌面嵌入层
 - SMB：`dart_smb2 0.5.0`
-- 视频：`media_kit` / libmpv，停在 `VideoEngine` 抽象后，UI 不直接依赖
+- 视频：`media_kit` / libmpv，停在 `VideoEngine` 抽象后，UI 不直接依赖。**目前用默认参数**：精确 seek（`hr-seek`）与硬解顺序都没显式配置，属待办。
 
 ## 目录结构
 
@@ -41,6 +41,7 @@ lib/domain/   纯函数：命名解析、时间轴、格式化
 lib/data/     SMB、缓存、配置、连接记录、播放引擎实现
 lib/app/      状态中心：会话、播放、模型、预取、下载回调
 lib/ui/       页面与 widgets/ 下的可复用部件
+lib/native/   dart:ffi 窗口控制（最大化/还原）
 test/         单元与架构测试（含 arch/ 的分层与硬编码检查）
 tool/         调试脚本（debug_run.ps1）
 ```
@@ -60,11 +61,14 @@ flutter pub get
 flutter run -d windows
 ```
 
-也可以双击 `一键测试.bat` 启动 Debug 版。运行输出会同时显示并写入 `build/flutter-run.log`。Release 构建命令：
+也可以双击 `一键测试.bat` 启动 Debug 版（内部走 `tool/debug_run.ps1`）。运行输出会同时显示并写入 `build/flutter-run.log`。Release 构建与部署：
 
 ```powershell
 flutter build windows --release
+deploy_release.bat
 ```
+
+`deploy_release.bat` 只是把 `build\windows\x64\runner\Release` 整个目录（含 `data\` 与 DLL）拷到部署位置并同步 `ico`，**不是安装包**。
 
 ## 测试与验证
 
@@ -75,7 +79,7 @@ D:\dev_src\flutter\bin\flutter.bat test
 D:\dev_src\flutter\bin\flutter.bat build windows --debug
 ```
 
-`test/` 覆盖命名/时间轴/格式化等纯函数的全部边界，缓存与配置的落盘/兜底/并发，连接记录的脱敏，以及播放状态机的装载、切段、空洞、重试、错误与缓存标记；`test/arch/structure_test.dart` 额外守住工程红线（`lib/` 内无 `print`、不硬编码真实 MAC/IP、分层依赖方向、domain 不依赖 Flutter 与本地时区 API）。
+`test/` 当前 **72 例**，覆盖命名/时间轴/格式化等纯函数的全部边界，缓存与配置的落盘/兜底/并发，连接记录的脱敏，以及播放状态机的装载、切段、空洞、重试、错误与缓存标记；`test/arch/structure_test.dart` 额外守住工程红线（`lib/` 内无 `print`、不硬编码真实 MAC/IP、分层依赖方向、domain 不依赖 Flutter 与本地时区 API）。
 
 ## 连接与配置
 
@@ -83,7 +87,7 @@ D:\dev_src\flutter\bin\flutter.bat build windows --debug
 2. 连接后选择录像根目录，再选择摄像头、日期和小时。
 3. 勾选“记住连接”后，连接信息会保存在本机；密码经过混淆保存，**不属于强加密**。
 
-配置文件位于 `%APPDATA%\MiCamReplayPC\config.json`；视频缓存位于 `%LOCALAPPDATA%\MiCamReplayPC\cache`。设置页可查看或清除缓存。请勿将包含个人连接信息的本机配置文件提交到仓库。
+配置文件位于 `%APPDATA%\MiCamReplayPC\`（`config.json` 存每个连接的根目录/最后摄像头/缓存上限，`connections.json` 存最近 10 条连接，密码做 XOR+Base64 混淆）；视频缓存位于 `%LOCALAPPDATA%\MiCamReplayPC\cache`。设置页可查看或清除缓存。请勿将包含个人连接信息的本机配置文件提交到仓库。
 
 ## 录像目录格式
 
@@ -97,4 +101,4 @@ D:\dev_src\flutter\bin\flutter.bat build windows --debug
 
 - NAS 录像按只读方式访问，不上传录像内容、文件名或索引。
 - 连接信息和缓存保存在本机；不要提交个人 IP、共享名、账号、密码或设备 MAC。
-- 当前不提供正式版安装包，发布前需完成真实设备验收并确定开源许可证。
+- 当前没有安装包（NSIS/MSIX 都没做），发布只有 `deploy_release.bat` 拷贝出来的 Release 目录；正式对外前需完成真实设备验收并确定开源许可证。
