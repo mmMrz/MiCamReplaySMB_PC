@@ -9,7 +9,14 @@ const int _gb = _mb * 1024;
 String formatBytes(int bytes) {
   if (bytes <= 0) return '0 MB';
   if (bytes >= _gb) return '${(bytes / _gb).toStringAsFixed(2)} GB';
-  if (bytes >= _mb) return '${(bytes / _mb).toStringAsFixed(1)} MB';
+  if (bytes >= _mb) {
+    final megabytes = bytes / _mb;
+    // 1023.96 MB 会被四舍五入成 `1024.0 MB`，这种临界值进位成 GB 更直观。
+    if ((megabytes * 10).round() >= 10240) {
+      return '${(bytes / _gb).toStringAsFixed(2)} GB';
+    }
+    return '${megabytes.toStringAsFixed(1)} MB';
+  }
   return '${(bytes / _kb).toStringAsFixed(1)} KB';
 }
 

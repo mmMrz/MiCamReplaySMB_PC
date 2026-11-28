@@ -167,3 +167,43 @@ class IdleStage extends StatelessWidget {
     ),
   );
 }
+
+/// 顶栏下方的错误条：会话/刷新失败时展示，可手动关闭。
+class LibraryErrorBanner extends StatelessWidget {
+  const LibraryErrorBanner({
+    super.key,
+    required this.message,
+    required this.onClose,
+  });
+
+  final String message;
+  final VoidCallback onClose;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    width: double.infinity,
+    padding: const EdgeInsets.fromLTRB(20, 8, 12, 8),
+    decoration: BoxDecoration(
+      color: AppColors.danger.withValues(alpha: 0.08),
+      border: const Border(bottom: BorderSide(color: AppColors.border)),
+    ),
+    child: Row(
+      children: [
+        const Icon(Icons.error_outline, size: 17, color: AppColors.danger),
+        const SizedBox(width: 10),
+        Expanded(
+          child: Text(
+            message,
+            style: const TextStyle(color: AppColors.danger, fontSize: 12),
+          ),
+        ),
+        IconButton(
+          tooltip: '关闭',
+          visualDensity: VisualDensity.compact,
+          icon: const Icon(Icons.close, size: 16),
+          onPressed: onClose,
+        ),
+      ],
+    ),
+  );
+}

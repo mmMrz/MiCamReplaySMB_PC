@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../app/player_controller.dart';
@@ -54,6 +56,12 @@ class _LibraryPageState extends State<LibraryPage> {
     super.initState();
     final date = _controller.selectedDate ?? DateTime.now();
     _month = DateTime(date.year, date.month);
+    // 进入界面即等价于点一次“回到最近录像”：直接播最近一小时。
+    // 未连接（如界面测试）或没有录像时静默跳过，不打扰用户。
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_controller.connected) return;
+      unawaited(_jumpToLatest(silent: true));
+    });
   }
 
   int _key(DateTime date) => date.year * 10000 + date.month * 100 + date.day;
@@ -174,12 +182,12 @@ class _LibraryPageState extends State<LibraryPage> {
     if (mounted) Navigator.of(context).popUntil((route) => route.isFirst);
   }
 
-  /// 跳到最近一天并直接播当天最后一小时；没有录像时给明确提示，
-  /// 避免按钮看起来“点了没反应”。
-  Future<void> _jumpToLatest() async {
+  /// 跳到最近一天并直接播当天最后一小时；[silent] 为 true 时没有录像也不弹提示
+  /// （启动自动回看用），按钮点击则给出明确反馈。
+  Future<void> _jumpToLatest({bool silent = false}) async {
     final keys = _controller.hoursByDate.keys;
     if (keys.isEmpty) {
-      _toast('这台摄像头还没有录像。');
+      if (!silent) _toast('这台摄像头还没有录像。');
       return;
     }
     final latest = keys.reduce((a, b) => a > b ? a : b);
@@ -287,7 +295,7 @@ class _LibraryPageState extends State<LibraryPage> {
             Column(
               children: [
                 if (_controller.error != null)
-                  _ErrorBanner(
+                  LibraryErrorBanner(
                     message: _controller.error!,
                     onClose: _controller.clearError,
                   ),
@@ -375,40 +383,6 @@ class _LibraryPageState extends State<LibraryPage> {
           ],
         );
       },
-    ),
-  );
-}
-
-class _ErrorBanner extends StatelessWidget {
-  const _ErrorBanner({required this.message, required this.onClose});
-  final String message;
-  final VoidCallback onClose;
-
-  @override
-  Widget build(BuildContext context) => Container(
-    width: double.infinity,
-    padding: const EdgeInsets.fromLTRB(20, 8, 12, 8),
-    decoration: BoxDecoration(
-      color: AppColors.danger.withValues(alpha: 0.08),
-      border: const Border(bottom: BorderSide(color: AppColors.border)),
-    ),
-    child: Row(
-      children: [
-        const Icon(Icons.error_outline, size: 17, color: AppColors.danger),
-        const SizedBox(width: 10),
-        Expanded(
-          child: Text(
-            message,
-            style: const TextStyle(color: AppColors.danger, fontSize: 12),
-          ),
-        ),
-        IconButton(
-          tooltip: '关闭',
-          visualDensity: VisualDensity.compact,
-          icon: const Icon(Icons.close, size: 16),
-          onPressed: onClose,
-        ),
-      ],
     ),
   );
 }

@@ -78,6 +78,7 @@ String joinSmbPath(Iterable<String> parts) {
   final cleaned = <String>[];
   for (final part in parts) {
     final value = part
+        .trim()
         .replaceAll(RegExp(r'^[/\\]+|[/\\]+$'), '')
         .replaceAll('\\', '/')
         .replaceAll(RegExp(r'/+'), '/');

@@ -9,45 +9,10 @@ import '../data/smb_service.dart';
 import '../data/video_engine_media_kit.dart';
 import '../domain/naming.dart';
 import '../domain/time_axis.dart';
+import 'models.dart';
 import 'player_controller.dart';
 
-/// 一小时内的一个片段（已从 SMB 目录信息补上体积与远端路径）。
-class ClipRecord {
-  const ClipRecord({
-    required this.name,
-    required this.epoch,
-    required this.size,
-    required this.remotePath,
-  });
-
-  final String name;
-  final int epoch;
-  final int size;
-  final String remotePath;
-}
-
-class BrowserEntry {
-  const BrowserEntry(this.name, this.isDirectory);
-  final String name;
-  final bool isDirectory;
-}
-
-class RecentConnection {
-  const RecentConnection(this.server, this.share, this.username, this.password);
-  final String server;
-  final String share;
-  final String username;
-  final String password;
-
-  String get displayName => '\\\\$server\\$share';
-}
-
-class SessionFailure implements Exception {
-  const SessionFailure(this.message);
-  final String message;
-  @override
-  String toString() => message;
-}
+export 'models.dart';
 
 /// 会话状态中心：连接、根目录、设备、月历与片段索引。
 ///

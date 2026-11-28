@@ -2,14 +2,27 @@
 
 基于 Flutter 的 Windows 桌面工具，通过 SMB 直接浏览 NAS 上的小米摄像头录像，并按摄像头、日期和小时定位播放。
 
-> **项目状态：早期开发预览。** 真实 NAS 环境下的长时间播放、HEVC 解码和 Release 安装包仍需验收。当前仓库不包含自动化测试目录。
+> **项目状态：功能可用，待真机长时间验收。** `flutter analyze` / `flutter test` / `flutter build windows --debug` 均通过；真实 NAS 上的长时间连播、2K HEVC 解码与 Release 安装包仍需人工跑一遍。
 
 ## 功能
 
 - 直接连接 SMB 共享，不映射网络盘符。
-- 浏览录像根目录下的摄像头、日期和小时。
-- 播放一分钟录像片段，支持暂停、跳转和时间轴定位。
-- 使用本地缓存减少重复下载；不上传录像内容。
+- 登录页记住最近连接，勾选后可自动连接上次的录像根目录。
+- 浏览录像根目录下的摄像头、月历与 24 格小时条，切换摄像头/日期/小时都是本地索引，瞬时响应。
+- 整小时连续播放：播完自动接下一段，缺片跳过并提示"缺少约 N 秒录像"。
+- 播放控制：播放/暂停、±10 秒、上一段/下一段、音量、进度定位；暂停中拖动不会自动恢复播放。
+- 片段缓存：下载完成后原子落盘，顺序预取后段，命中不重复下载；设置页可设缓存上限、重新统计、清空缓存。
+- 不上传录像内容，不写 NAS。
+
+## 快捷键
+
+| 键 | 作用 |
+|---|---|
+| `Space` | 播放 / 暂停（出错时变为重试） |
+| `←` / `→` | 后退 / 前进 10 秒 |
+| `↑` / `↓` | 音量 +5 / -5 |
+
+仅在主界面（月历/播放器）生效，设置页或弹窗打开时不抢键。
 
 ## 技术栈
 
@@ -17,7 +30,18 @@
 - 语言：Dart **3.14.0**（SDK 约束 `^3.14.0`）
 - Windows 桌面端：Windows 10/11 x64；Windows runner 使用 Flutter 生成的 C++ 桌面嵌入层
 - SMB：`dart_smb2 0.5.0`
-- 视频：`media_kit` / libmpv
+- 视频：`media_kit` / libmpv，停在 `VideoEngine` 抽象后，UI 不直接依赖
+
+## 目录结构
+
+```text
+lib/domain/   纯函数：命名解析、时间轴、格式化
+lib/data/     SMB、缓存、配置、连接记录、播放引擎实现
+lib/app/      状态中心：会话、播放、模型、预取、下载回调
+lib/ui/       页面与 widgets/ 下的可复用部件
+test/         单元与架构测试（含 arch/ 检查 400 行、分层与硬编码）
+tool/         调试脚本（debug_run.ps1）
+```
 
 ## 环境要求
 
@@ -39,6 +63,17 @@ flutter run -d windows
 ```powershell
 flutter build windows --release
 ```
+
+## 测试与验证
+
+```powershell
+D:\dev_src\flutter\bin\dart.bat format lib test
+D:\dev_src\flutter\bin\flutter.bat analyze
+D:\dev_src\flutter\bin\flutter.bat test
+D:\dev_src\flutter\bin\flutter.bat build windows --debug
+```
+
+`test/` 覆盖命名/时间轴/格式化等纯函数的全部边界，缓存与配置的落盘/兜底/并发，连接记录的脱敏，以及播放状态机的装载、切段、空洞、重试、错误与缓存标记；`test/arch/structure_test.dart` 额外守住工程红线（单文件 ≤400 行、`lib/` 内无 `print`、不硬编码真实 MAC/IP、分层依赖方向、domain 不依赖 Flutter 与本地时区 API）。
 
 ## 连接与配置
 

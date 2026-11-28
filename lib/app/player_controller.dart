@@ -6,18 +6,10 @@ import 'package:flutter/foundation.dart';
 import '../data/clip_cache.dart';
 import '../data/smb_service.dart';
 import '../domain/time_axis.dart';
-import 'session_controller.dart';
+import 'clip_downloader.dart';
+import 'clip_prefetcher.dart';
+import 'models.dart';
 import 'video_engine.dart';
-
-/// 下载一个片段所需的全部信息：远端路径、本地目标、取消令牌与进度回调。
-///
-/// 由会话层提供真实 SMB 实现，测试里换成假实现即可脱离网络验证状态机。
-typedef ClipDownloader = Future<void> Function(
-  String remotePath,
-  String destination,
-  smb2.Smb2CancelToken? cancelToken,
-  void Function(int received, int total)? onProgress,
-);
 
 /// 播放编排：按 EPOCH 顺序串起一小时内的片段，负责下载、切段、预取与 seek。
 ///
@@ -28,11 +20,14 @@ class PlayerController extends ChangeNotifier {
     required this.engine,
     required this.cache,
     required this.download,
-  });
+  }) {
+    _prefetch = ClipPrefetcher(cache, download, _onPrefetched);
+  }
 
   final VideoEngine engine;
   final ClipCache cache;
   final ClipDownloader download;
+  late final ClipPrefetcher _prefetch;
 
   final List<StreamSubscription<dynamic>> _subscriptions = [];
   List<ClipRecord> clips = [];
@@ -53,8 +48,6 @@ class PlayerController extends ChangeNotifier {
   List<bool> cachedStatus = [];
 
   smb2.Smb2CancelToken? _downloadToken;
-  smb2.Smb2CancelToken? _prefetchToken;
-  int? _prefetchIndex;
   Timer? _noticeTimer;
   bool _shutDown = false;
   bool _started = false;
@@ -171,6 +164,7 @@ class PlayerController extends ChangeNotifier {
     error = null;
     _started = false;
     cache.protect(mac, hourDir);
+    _prefetch.prepare(mac: mac, hour: hourDir, clips: clips);
     cachedStatus = List<bool>.filled(clips.length, false);
     _scanning = true;
     notifyListeners();
@@ -303,7 +297,7 @@ class PlayerController extends ChangeNotifier {
     required bool autoplay,
   }) async {
     if (_shutDown) return;
-    if (_prefetchIndex != index) _cancelPrefetch();
+    if (_prefetch.index != index) _prefetch.cancel();
     _downloadToken?.cancel();
     final token = smb2.Smb2CancelToken();
     _downloadToken = token;
@@ -346,7 +340,7 @@ class PlayerController extends ChangeNotifier {
         cachedStatus = [...cachedStatus]..[index] = true;
       }
       notifyListeners();
-      _prefetchFrom(index + 1);
+      _prefetch.from(index + 1);
     } catch (e) {
       if (e is SmbFailure && e.cancelled) return;
       if (_downloadToken != token) return;
@@ -365,48 +359,12 @@ class PlayerController extends ChangeNotifier {
     }
   }
 
-  /// 顺序补齐后面的片段（一次只下载一个），失败即停止，不打扰当前播放。
-  void _prefetchFrom(int index) {
-    if (index >= clips.length) return;
-    if (_prefetchIndex == index || _prefetchToken != null) return;
-    final token = smb2.Smb2CancelToken();
-    _prefetchToken = token;
-    _prefetchIndex = index;
-    unawaited(_runPrefetch(index, token));
-  }
-
-  Future<void> _runPrefetch(int index, smb2.Smb2CancelToken token) async {
-    final clip = clips[index];
-    try {
-      await cache.ensure(
-        mac: mac,
-        hour: hourDir,
-        clipName: clip.name,
-        expectedSize: clip.size > 0 ? clip.size : null,
-        download: (destination, onProgress) =>
-            download(clip.remotePath, destination, token, onProgress),
-      );
-      if (_shutDown || _prefetchToken != token) return;
-      if (index < cachedStatus.length) {
-        cachedStatus = [...cachedStatus]..[index] = true;
-        notifyListeners();
-      }
-    } catch (_) {
-      // 预取失败不弹错；真正播到该片段时会重新下载并把错误呈现出来。
-      return;
-    } finally {
-      if (_prefetchToken == token) {
-        _prefetchToken = null;
-        _prefetchIndex = null;
-      }
-    }
-    if (!_shutDown) _prefetchFrom(index + 1);
-  }
-
-  void _cancelPrefetch() {
-    _prefetchToken?.cancel();
-    _prefetchToken = null;
-    _prefetchIndex = null;
+  /// 预取完成时点亮轨道上的“已缓存”标记。
+  void _onPrefetched(int index) {
+    if (_shutDown || index >= cachedStatus.length) return;
+    if (cachedStatus[index]) return;
+    cachedStatus = [...cachedStatus]..[index] = true;
+    notifyListeners();
   }
 
   void _showGapNotice(int seconds) {
@@ -424,7 +382,7 @@ class PlayerController extends ChangeNotifier {
     _noticeTimer?.cancel();
     _downloadToken?.cancel();
     _downloadToken = null;
-    _cancelPrefetch();
+    _prefetch.dispose();
     for (final subscription in _subscriptions) {
       await subscription.cancel();
     }

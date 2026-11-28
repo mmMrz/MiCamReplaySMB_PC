@@ -1,7 +1,7 @@
 /// 时间换算：全链路使用 epoch 秒，展示层固定按 UTC+8（北京时间）解释。
 ///
-/// 禁止使用 `DateTime.now().timeZoneOffset` / `toLocal()`，否则换一台非 UTC+8
-/// 的电脑就会显示错时间。
+/// 这里不允许依赖本机时区（取当前时区偏移或做本地时间转换）：换一台
+/// 非 UTC+8 的电脑就会显示错时间。
 library;
 
 const int cstOffsetSeconds = 8 * 3600;

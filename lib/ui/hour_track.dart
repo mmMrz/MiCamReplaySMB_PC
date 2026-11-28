@@ -6,8 +6,8 @@ import '../app/session_controller.dart';
 
 /// 整小时轨道：横向 0–3600 秒，亮块=已缓存，暗块=待下载，空隙=缺片。
 ///
-/// 拖动过程只回调 [onPreview]（用于更新时钟/段号），松手才回调 [onSeek]，
-/// 避免拖动时每移动一像素就触发一次下载/seek。
+/// 拖动过程回调 [onPreview] 更新时钟/段号，并可用 [onScrubStart] 通知上层
+/// 开始实时预览；松手时回调 [onSeek] 做最终定位。
 class HourTrack extends StatelessWidget {
   const HourTrack({
     super.key,
@@ -17,6 +17,7 @@ class HourTrack extends StatelessWidget {
     required this.cached,
     required this.onPreview,
     required this.onSeek,
+    this.onScrubStart,
   });
 
   final List<ClipRecord> clips;
@@ -25,6 +26,9 @@ class HourTrack extends StatelessWidget {
   final List<bool> cached;
   final ValueChanged<double> onPreview;
   final ValueChanged<int> onSeek;
+
+  /// 首次按下（开始拖动）时回调，用于暂停播放并进入拖动预览状态。
+  final ValueChanged<double>? onScrubStart;
 
   double _secondsAt(Offset point, double width) =>
       width <= 0 ? 0 : (point.dx / width).clamp(0.0, 1.0) * 3600;
@@ -37,8 +41,10 @@ class HourTrack extends StatelessWidget {
         hourStart +
             _secondsAt(event.localPosition, constraints.maxWidth).floor(),
       ),
-      onHorizontalDragStart: (event) =>
-          onPreview(_secondsAt(event.localPosition, constraints.maxWidth)),
+      onHorizontalDragStart: (event) {
+        final seconds = _secondsAt(event.localPosition, constraints.maxWidth);
+        (onScrubStart ?? onPreview)(seconds);
+      },
       onHorizontalDragUpdate: (event) =>
           onPreview(_secondsAt(event.localPosition, constraints.maxWidth)),
       onHorizontalDragEnd: (event) => onSeek(
