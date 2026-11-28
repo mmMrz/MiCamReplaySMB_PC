@@ -5,25 +5,38 @@ import 'package:flutter/foundation.dart';
 
 import '../data/clip_cache.dart';
 import '../data/smb_service.dart';
+import '../domain/time_axis.dart';
 import 'session_controller.dart';
 import 'video_engine.dart';
 
+/// 下载一个片段所需的全部信息：远端路径、本地目标、取消令牌与进度回调。
+///
+/// 由会话层提供真实 SMB 实现，测试里换成假实现即可脱离网络验证状态机。
+typedef ClipDownloader = Future<void> Function(
+  String remotePath,
+  String destination,
+  smb2.Smb2CancelToken? cancelToken,
+  void Function(int received, int total)? onProgress,
+);
+
 /// 播放编排：按 EPOCH 顺序串起一小时内的片段，负责下载、切段、预取与 seek。
+///
+/// 状态只有一个来源：`isPlaying` 只来自引擎事件流；按钮回调只发命令，
+/// 不自行猜测播放状态（历史 bug：暂停后按钮文案不刷新）。
 class PlayerController extends ChangeNotifier {
   PlayerController({
     required this.engine,
     required this.cache,
-    required this.smb,
-    required this.session,
+    required this.download,
   });
 
   final VideoEngine engine;
   final ClipCache cache;
-  final SmbService smb;
-  final SmbSession session;
+  final ClipDownloader download;
 
   final List<StreamSubscription<dynamic>> _subscriptions = [];
   List<ClipRecord> clips = [];
+  HourRuler? _ruler;
   String mac = '';
   String hourDir = '';
   int hourStart = 0;
@@ -66,12 +79,14 @@ class PlayerController extends ChangeNotifier {
 
   VideoEngineSurface get surface => engine as VideoEngineSurface;
 
-  double get timelineSeconds => clipIndex < 0
-      ? 0
-      : (clips[clipIndex].epoch -
-                hourStart +
-                clipPosition.inMilliseconds / 1000)
-            .clamp(0, 3600);
+  /// 当前播放位置在本小时内的秒数（0–3600）。
+  double get timelineSeconds {
+    final ruler = _ruler;
+    if (clipIndex < 0 || ruler == null) return 0;
+    final seconds =
+        ruler.startInHour(clipIndex) + clipPosition.inMilliseconds / 1000;
+    return seconds.clamp(0, hourSeconds).toDouble();
+  }
 
   String get segmentLabel =>
       clipIndex < 0 ? '—' : '第 ${clipIndex + 1} 段 / 共 ${clips.length} 段';
@@ -90,6 +105,8 @@ class PlayerController extends ChangeNotifier {
         : null;
     return percent == null ? '正在下载当前片段…' : '正在下载 $percent%';
   }
+
+  double get volume => _volume;
 
   void listen() {
     _subscriptions.add(
@@ -119,18 +136,21 @@ class PlayerController extends ChangeNotifier {
         // 同一个片段的 completed 只处理一次，避免 EOS 重复触发连跳两段。
         if (clipIndex == _handledCompletedIndex) return;
         _handledCompletedIndex = clipIndex;
-        _openNext();
+        unawaited(_openNext());
       }),
     );
     _subscriptions.add(
       engine.errorStream.listen((message) {
-        if (message.trim().isEmpty) return;
+        if (message.trim().isEmpty || _shutDown) return;
         error = '播放失败：$message';
+        isPlaying = false;
         notifyListeners();
+        unawaited(_enqueue(engine.pause));
       }),
     );
   }
 
+  /// 装载一小时并定位到 [epoch]（缺省为整点）。
   Future<void> start({
     required List<ClipRecord> clips,
     required String mac,
@@ -143,6 +163,10 @@ class PlayerController extends ChangeNotifier {
     this.mac = mac;
     this.hourDir = hourDir;
     this.hourStart = hourStart;
+    _ruler = HourRuler(
+      hourStart: hourStart,
+      starts: [for (final clip in clips) clip.epoch],
+    );
     finished = false;
     error = null;
     _started = false;
@@ -151,7 +175,7 @@ class PlayerController extends ChangeNotifier {
     _scanning = true;
     notifyListeners();
     try {
-      await Future.wait([
+      final present = await Future.wait([
         for (var i = 0; i < clips.length; i++)
           cache
               .getIfPresent(
@@ -160,17 +184,13 @@ class PlayerController extends ChangeNotifier {
                 clips[i].name,
                 expectedSize: clips[i].size > 0 ? clips[i].size : null,
               )
-              .then((file) {
-                if (file != null && i < cachedStatus.length) {
-                  cachedStatus[i] = true;
-                }
-              }),
+              .then((file) => i < cachedStatus.length && file != null),
       ]);
       if (_shutDown) return;
-      notifyListeners();
+      cachedStatus = present;
       _scanning = false;
       _started = true;
-      await seekTo(epoch ?? hourStart);
+      await seekTo(epoch ?? hourStart, autoplay: true);
     } catch (e) {
       error = '初始化播放失败：$e';
       busy = false;
@@ -180,47 +200,52 @@ class PlayerController extends ChangeNotifier {
     }
   }
 
-  Future<void> seekTo(int epoch) async {
-    if (!_started || clips.isEmpty) return;
-    final target = epoch.clamp(hourStart, hourStart + 3599);
-    var index = -1;
-    for (var i = 0; i < clips.length; i++) {
-      if (clips[i].epoch <= target && target < clips[i].epoch + 60) {
-        index = i;
-      }
+  /// [autoplay] 缺省时沿用当前播放状态：暂停中拖动时间轴不会自动恢复播放；
+  /// 首次装载、重播、播完后点播放这类入口显式传 true。
+  Future<void> seekTo(int epoch, {bool? autoplay}) async {
+    final ruler = _ruler;
+    if (!_started || clips.isEmpty || ruler == null) return;
+    final shouldPlay = autoplay ?? isPlaying;
+    final target = epoch.clamp(hourStart, hourStart + hourSeconds - 1);
+    final targetInHour = (target - hourStart).toDouble();
+    final located = ruler.locate(targetInHour)!;
+    var index = located.index;
+    var offset = Duration(seconds: located.offsetSeconds);
+    finished = false;
+
+    final tailStart = ruler.startInHour(clips.length - 1) + clipSeconds;
+    if (located.inGap && targetInHour >= tailStart) {
+      // 超出末片段末尾：停在末片最后一秒并标记播完。
+      index = clips.length - 1;
+      offset = const Duration(seconds: clipSeconds - 1);
+      finished = true;
+    } else if (located.inGap) {
+      _showGapNotice(ruler.gapBefore(index));
     }
-    var offsetSeconds = index >= 0 ? target - clips[index].epoch : 0;
-    if (index < 0) {
-      index = clips.indexWhere((clip) => clip.epoch > target);
-      if (index < 0) {
-        // 超出末片段：停在末片末尾并标记播完。
-        index = clips.length - 1;
-        offsetSeconds = 59;
-        finished = true;
-      } else {
-        _showGapNotice(target, clips[index].epoch);
-      }
-    } else {
-      finished = false;
-    }
-    final offset = Duration(seconds: offsetSeconds.clamp(0, 59));
+
     if (index == clipIndex && error == null) {
       _handledCompletedIndex = -1;
       clipPosition = offset;
       await _enqueue(() => engine.seek(offset));
-      if (finished) await engine.pause();
+      if (finished) {
+        await _enqueue(engine.pause);
+      } else if (shouldPlay && !isPlaying) {
+        await _enqueue(engine.play);
+      }
       notifyListeners();
       return;
     }
     _handledCompletedIndex = -1;
-    await _open(index, offset, autoplay: !finished);
+    await _open(index, offset, autoplay: !finished && shouldPlay);
   }
 
   /// 相对当前位置跳转（键盘 ←/→、J/L）。
   Future<void> seekRelative(int seconds) =>
       seekTo((timelineSeconds + seconds).round() + hourStart);
 
-  Future<void> jumpToHourStart() => seekTo(hourStart);
+  /// 回到本小时开头；[autoplay] 缺省时保持当前暂停/播放状态。
+  Future<void> jumpToHourStart({bool? autoplay}) =>
+      seekTo(hourStart, autoplay: autoplay);
 
   /// 重新加载当前片段（下载失败/解码失败后由界面上的“重试”触发）。
   Future<void> retry() async {
@@ -234,15 +259,14 @@ class PlayerController extends ChangeNotifier {
       );
       return;
     }
-    final index = clipIndex < 0 ? 0 : clipIndex;
-    await _open(index, clipPosition, autoplay: true);
+    await _open(clipIndex < 0 ? 0 : clipIndex, clipPosition, autoplay: true);
   }
 
   Future<void> togglePlayback() async {
     if (!canInteract) return;
     if (finished) {
       finished = false;
-      await seekTo(hourStart);
+      await seekTo(hourStart, autoplay: true);
       return;
     }
     if (isPlaying) {
@@ -253,20 +277,20 @@ class PlayerController extends ChangeNotifier {
   }
 
   Future<void> setVolume(double value) async {
-    _volume = value.clamp(0, 100);
+    _volume = value.clamp(0, 100).toDouble();
     await _enqueue(() => engine.setVolume(_volume));
     notifyListeners();
   }
 
-  double get volume => _volume;
   Future<void> volumeUp() => setVolume(_volume + 5);
+
   Future<void> volumeDown() => setVolume(_volume - 5);
 
   Future<void> _openNext() async {
     if (_shutDown || busy) return;
     if (clipIndex + 1 >= clips.length) {
       finished = true;
-      clipPosition = const Duration(seconds: 59);
+      clipPosition = const Duration(seconds: clipSeconds - 1);
       notifyListeners();
       return;
     }
@@ -296,13 +320,8 @@ class PlayerController extends ChangeNotifier {
         hour: hourDir,
         clipName: clip.name,
         expectedSize: clip.size > 0 ? clip.size : null,
-        download: (destination, onProgress) => smb.download(
-          session,
-          clip.remotePath,
-          destination,
-          cancelToken: token,
-          onProgress: onProgress,
-        ),
+        download: (destination, onProgress) =>
+            download(clip.remotePath, destination, token, onProgress),
         onProgress: (received, total) {
           if (_downloadToken != token) return;
           downloadReceived = received;
@@ -334,7 +353,7 @@ class PlayerController extends ChangeNotifier {
       // 记录失败的目标片段，重试时仍针对它，而不是退回上一段。
       clipIndex = index;
       clipPosition = offset;
-      error = '这一片段加载失败：$e';
+      error = '这一段加载失败：$e';
       isPlaying = false;
       unawaited(_enqueue(engine.pause));
     } finally {
@@ -364,13 +383,8 @@ class PlayerController extends ChangeNotifier {
         hour: hourDir,
         clipName: clip.name,
         expectedSize: clip.size > 0 ? clip.size : null,
-        download: (destination, onProgress) => smb.download(
-          session,
-          clip.remotePath,
-          destination,
-          cancelToken: token,
-          onProgress: onProgress,
-        ),
+        download: (destination, onProgress) =>
+            download(clip.remotePath, destination, token, onProgress),
       );
       if (_shutDown || _prefetchToken != token) return;
       if (index < cachedStatus.length) {
@@ -395,25 +409,13 @@ class PlayerController extends ChangeNotifier {
     _prefetchIndex = null;
   }
 
-  void _showGapNotice(int target, int nextStart) {
-    final gapStart = _previousClipEnd(target);
-    final seconds = (nextStart - gapStart).clamp(0, 3600);
-    final count = seconds <= 60 ? 1 : (seconds / 60).round();
-    notice = '缺少 $count 段（约 $seconds 秒），已跳到下一段';
+  void _showGapNotice(int seconds) {
+    notice = '缺少约 $seconds 秒录像，已跳到下一段';
     _noticeTimer?.cancel();
     _noticeTimer = Timer(const Duration(seconds: 3), () {
       notice = null;
       if (!_shutDown) notifyListeners();
     });
-  }
-
-  int _previousClipEnd(int target) {
-    var end = target;
-    for (final clip in clips) {
-      final clipEnd = clip.epoch + 60;
-      if (clipEnd <= target && clipEnd > end) end = clipEnd;
-    }
-    return end;
   }
 
   Future<void> shutdown() async {

@@ -3,10 +3,13 @@ import 'package:material_ui/material_ui.dart';
 import '../app/player_controller.dart';
 import '../app/session_controller.dart';
 import '../domain/naming.dart';
-import '../domain/time_axis.dart';
 import 'app_theme.dart';
 import 'player_panel.dart';
 import 'settings_page.dart';
+import 'widgets/device_selector.dart';
+import 'widgets/hour_strip.dart';
+import 'widgets/library_chrome.dart';
+import 'widgets/month_calendar.dart';
 
 class LibraryPage extends StatefulWidget {
   const LibraryPage({super.key, required this.controller});
@@ -34,8 +37,15 @@ class _ActiveHour {
 
 class _LibraryPageState extends State<LibraryPage> {
   late DateTime _month;
-  bool _openingHour = false;
   _ActiveHour? _active;
+
+  /// 选择令牌：每次换日期/小时都自增，异步读盘结束后凭它丢弃过期结果，
+  /// 避免快速切换时旧请求把播放器打开到上一个日期。
+  int _selectionToken = 0;
+
+  /// 最近一次请求的小时目录；加载进行中再点别的先记下来，等前一个结束后再加载。
+  (int, String)? _pendingHour;
+  bool _hourLoading = false;
 
   SessionController get _controller => widget.controller;
 
@@ -44,49 +54,75 @@ class _LibraryPageState extends State<LibraryPage> {
     super.initState();
     final date = _controller.selectedDate ?? DateTime.now();
     _month = DateTime(date.year, date.month);
-    // 进入主界面后自动播最近一天的最新一小时；等首帧结束再触发，避免在 build 中改状态。
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _autoPlayClosest();
-    });
   }
 
   int _key(DateTime date) => date.year * 10000 + date.month * 100 + date.day;
 
   /// 换日期/设备时先停掉当前播放：旧小时的片段列表已经不再对应当前选择。
   void _closePlayer() {
-    if (_active != null) setState(() => _active = null);
+    if (_active == null) return;
+    setState(() => _active = null);
   }
 
-  Future<void> _selectDate(DateTime day) async {
+  void _syncMonth() {
+    final date = _controller.selectedDate;
+    if (date == null) return;
+    final month = DateTime(date.year, date.month);
+    if (month.year != _month.year || month.month != _month.month) {
+      setState(() => _month = month);
+    }
+  }
+
+  Future<void> _selectDate(DateTime day) => _openDay(day, last: false);
+
+  /// 换日期后直接播当天一个时段（默认第一个；[last] 为 true 时取最后一个）。
+  Future<void> _openDay(DateTime day, {required bool last}) async {
+    final token = ++_selectionToken;
+    _pendingHour = null;
     _closePlayer();
     await _controller.selectDate(day);
-    if (!mounted) return;
+    if (!mounted || token != _selectionToken) return;
+    _syncMonth();
     final hours = _controller.hoursFor(day);
     if (hours.isEmpty) return;
-    // 选完日期直接播当天第一个时段，省一次点击。
-    await _selectHour(hours.first);
-  }
-
-  /// 首次进入主界面：自动选中离现在最近的日期并播当天最晚的一小时。
-  Future<void> _autoPlayClosest() async {
-    // 未连接时（例如界面测试）没有真实录像，不做任何自动操作。
-    if (!_controller.connected) return;
-    await _playClosest();
+    await _selectHour(last ? hours.last : hours.first);
   }
 
   Future<void> _selectHour(String dir) async {
-    if (_openingHour) return;
     final start = parseHourDir(dir);
     if (start == null) return;
-    if (_active?.hourStart == start) return;
-    _openingHour = true;
+    // 再点当前这一小时视为“从头重播”，避免看起来点了没反应。
+    final active = _active;
+    if (active != null && active.hourStart == start) {
+      _cancelSelection();
+      await active.player.jumpToHourStart(autoplay: true);
+      return;
+    }
+    _pendingHour = (++_selectionToken, dir);
+    if (_hourLoading) return;
+    _hourLoading = true;
+    try {
+      while (_pendingHour != null) {
+        final (token, pendingDir) = _pendingHour!;
+        _pendingHour = null;
+        await _loadHour(pendingDir, token);
+      }
+    } finally {
+      _hourLoading = false;
+    }
+  }
+
+  /// 真正读盘并创建播放器；[token] 已过期说明用户又选了别的日期/小时，
+  /// 结果直接丢弃，不打开旧日期的播放器。
+  Future<void> _loadHour(String dir, int token) async {
+    final start = parseHourDir(dir);
+    if (start == null) return;
     try {
       await _controller.selectHour(dir);
-      if (!mounted) return;
+      if (!mounted || token != _selectionToken) return;
       final clips = _controller.clips;
       if (clips.isEmpty) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(const SnackBar(content: Text('这一小时没有可播放的片段。')));
+        _toast('这一小时没有可播放的片段。');
         return;
       }
       final mac = _controller.device;
@@ -102,33 +138,34 @@ class _LibraryPageState extends State<LibraryPage> {
         );
       });
     } on SessionFailure catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text(e.message)));
-      }
+      if (mounted && token == _selectionToken) _toast(e.message);
     } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text('打开这一小时失败：$e')));
-      }
-    } finally {
-      _openingHour = false;
+      if (mounted && token == _selectionToken) _toast('打开这一小时失败：$e');
     }
   }
 
+  /// 刷新/切换设备时放弃尚未完成的小时加载。
+  void _cancelSelection() {
+    _selectionToken++;
+    _pendingHour = null;
+  }
+
+  void _toast(String message) {
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message)));
+  }
+
   Future<void> _refresh() async {
+    _cancelSelection();
     _closePlayer();
     try {
       await _controller.loadDevices(preferredDevice: _controller.device);
       if (!mounted) return;
-      final date = _controller.selectedDate;
-      if (date != null) {
-        setState(() => _month = DateTime(date.year, date.month));
-      }
+      _syncMonth();
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text('刷新失败：$e')));
+      _toast('刷新失败：$e');
     }
   }
 
@@ -137,34 +174,37 @@ class _LibraryPageState extends State<LibraryPage> {
     if (mounted) Navigator.of(context).popUntil((route) => route.isFirst);
   }
 
-  /// 跳到离现在最近的日期并直接播当天最晚一小时；按钮点击时无录像给明确提示。
-  Future<void> _jumpToLatest() => _playClosest(notifyEmpty: true);
-
-  Future<void> _playClosest({bool notifyEmpty = false}) async {
+  /// 跳到最近一天并直接播当天最后一小时；没有录像时给明确提示，
+  /// 避免按钮看起来“点了没反应”。
+  Future<void> _jumpToLatest() async {
     final keys = _controller.hoursByDate.keys;
     if (keys.isEmpty) {
-      if (notifyEmpty && mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(const SnackBar(content: Text('这台摄像头还没有录像。')));
-      }
+      _toast('这台摄像头还没有录像。');
       return;
     }
-    final now = DateTime.now();
-    final date = keys
-        .map((key) => DateTime(key ~/ 10000, key ~/ 100 % 100, key % 100))
-        .reduce(
-          (a, b) =>
-              b.difference(now).inDays.abs() < a.difference(now).inDays.abs()
-              ? b
-              : a,
-        );
-    _closePlayer();
-    await _controller.selectDate(date);
-    if (!mounted) return;
-    setState(() => _month = DateTime(date.year, date.month));
-    final hours = _controller.hoursFor(date);
-    if (hours.isEmpty) return;
-    await _selectHour(hours.last);
+    final latest = keys.reduce((a, b) => a > b ? a : b);
+    final date = DateTime(latest ~/ 10000, latest ~/ 100 % 100, latest % 100);
+    await _openDay(date, last: true);
+  }
+
+  Future<void> _switchDevice(String mac) async {
+    try {
+      _cancelSelection();
+      _closePlayer();
+      await _controller.selectDevice(mac);
+      _controller.saveLastDevice(mac);
+      if (mounted) _syncMonth();
+    } catch (e) {
+      if (mounted) _toast('切换摄像头失败：$e');
+    }
+  }
+
+  void _openSettings() {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => SettingsPage(controller: _controller),
+      ),
+    );
   }
 
   @override
@@ -200,15 +240,10 @@ class _LibraryPageState extends State<LibraryPage> {
         ],
       ),
       actions: [
-        _DeviceSelector(
-          controller: _controller,
-          onChanged: () {
-            _closePlayer();
-            final date = _controller.selectedDate;
-            if (date != null) {
-              setState(() => _month = DateTime(date.year, date.month));
-            }
-          },
+        DeviceSelector(
+          devices: _controller.devices,
+          current: _controller.device,
+          onSelected: _switchDevice,
         ),
         IconButton(
           tooltip: '回到最近录像',
@@ -222,11 +257,7 @@ class _LibraryPageState extends State<LibraryPage> {
         ),
         IconButton(
           tooltip: '设置',
-          onPressed: () => Navigator.of(context).push(
-            MaterialPageRoute<void>(
-              builder: (_) => SettingsPage(controller: _controller),
-            ),
-          ),
+          onPressed: _openSettings,
           icon: const Icon(Icons.settings_outlined),
         ),
         const SizedBox(width: 4),
@@ -252,44 +283,13 @@ class _LibraryPageState extends State<LibraryPage> {
         final hours = _controller.hoursFor(date);
         return Stack(
           children: [
-            const Positioned.fill(child: _LibraryBackdrop()),
+            const Positioned.fill(child: LibraryBackdrop()),
             Column(
               children: [
                 if (_controller.error != null)
-                  Container(
-                    width: double.infinity,
-                    padding: const EdgeInsets.fromLTRB(20, 8, 12, 8),
-                    decoration: BoxDecoration(
-                      color: AppColors.danger.withValues(alpha: 0.08),
-                      border: const Border(
-                        bottom: BorderSide(color: AppColors.border),
-                      ),
-                    ),
-                    child: Row(
-                      children: [
-                        const Icon(
-                          Icons.error_outline,
-                          size: 17,
-                          color: AppColors.danger,
-                        ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: Text(
-                            _controller.error!,
-                            style: const TextStyle(
-                              color: AppColors.danger,
-                              fontSize: 12,
-                            ),
-                          ),
-                        ),
-                        IconButton(
-                          tooltip: '关闭',
-                          visualDensity: VisualDensity.compact,
-                          icon: const Icon(Icons.close, size: 16),
-                          onPressed: _controller.clearError,
-                        ),
-                      ],
-                    ),
+                  _ErrorBanner(
+                    message: _controller.error!,
+                    onClose: _controller.clearError,
                   ),
                 Expanded(
                   child: Padding(
@@ -301,10 +301,12 @@ class _LibraryPageState extends State<LibraryPage> {
                           width: MediaQuery.sizeOf(context).width < 1000
                               ? 300
                               : 344,
-                          child: _CalendarPanel(
+                          child: MonthCalendarPanel(
                             month: _month,
                             selectedDate: date,
-                            controller: _controller,
+                            hoursByDate: _controller.hoursByDate,
+                            dayKey: _key,
+                            rootPath: _controller.rootPath,
                             onPrevMonth: () => setState(
                               () => _month = DateTime(
                                 _month.year,
@@ -329,7 +331,6 @@ class _LibraryPageState extends State<LibraryPage> {
                               }
                             },
                             onSelectDate: _selectDate,
-                            dayKey: _key,
                           ),
                         ),
                         const SizedBox(width: 18),
@@ -337,9 +338,12 @@ class _LibraryPageState extends State<LibraryPage> {
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [
-                              _DayHeader(date: date, hourCount: hours.length),
+                              LibraryDayHeader(
+                                date: date,
+                                hourCount: hours.length,
+                              ),
                               const SizedBox(height: 10),
-                              _HourStrip(
+                              HourStrip(
                                 hours: hours,
                                 selectedHour: _controller.selectedHour,
                                 onPick: _selectHour,
@@ -347,7 +351,9 @@ class _LibraryPageState extends State<LibraryPage> {
                               const SizedBox(height: 12),
                               Expanded(
                                 child: _active == null
-                                    ? const _IdleStage()
+                                    ? IdleStage(
+                                        noDevice: _controller.devices.isEmpty,
+                                      )
                                     : PlayerPanel(
                                         key: ValueKey(_active),
                                         player: _active!.player,
@@ -373,705 +379,36 @@ class _LibraryPageState extends State<LibraryPage> {
   );
 }
 
-class _LibraryBackdrop extends StatelessWidget {
-  const _LibraryBackdrop();
-
-  @override
-  Widget build(BuildContext context) => IgnorePointer(
-    child: Stack(
-      children: [
-        const Positioned.fill(
-          child: DecoratedBox(
-            decoration: BoxDecoration(
-              gradient: LinearGradient(
-                begin: Alignment.topCenter,
-                end: Alignment.bottomCenter,
-                colors: [Color(0xFF0C1218), AppColors.bg],
-              ),
-            ),
-          ),
-        ),
-        Positioned(
-          top: -240,
-          right: -120,
-          child: Container(
-            width: 520,
-            height: 520,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              gradient: RadialGradient(
-                colors: [
-                  AppColors.mint.withValues(alpha: 0.06),
-                  AppColors.mint.withValues(alpha: 0),
-                ],
-              ),
-            ),
-          ),
-        ),
-      ],
-    ),
-  );
-}
-
-class _DayHeader extends StatelessWidget {
-  const _DayHeader({required this.date, required this.hourCount});
-
-  final DateTime? date;
-  final int hourCount;
-
-  static const _weekdays = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
-
-  @override
-  Widget build(BuildContext context) {
-    final selected = date;
-    return SizedBox(
-      height: 26,
-      child: Row(
-        children: [
-          if (selected == null)
-            Text('还没有选择日期', style: Theme.of(context).textTheme.titleMedium)
-          else ...[
-            Text(
-              '${selected.year}-${selected.month.toString().padLeft(2, '0')}-'
-              '${selected.day.toString().padLeft(2, '0')}',
-              style: const TextStyle(
-                fontSize: 17,
-                fontWeight: FontWeight.w600,
-                color: AppColors.text,
-                fontFeatures: [FontFeature.tabularFigures()],
-              ),
-            ),
-            const SizedBox(width: 8),
-            Text(
-              _weekdays[selected.weekday - 1],
-              style: Theme.of(context).textTheme.labelSmall,
-            ),
-          ],
-          const Spacer(),
-          if (hourCount > 0)
-            _MetaPill(icon: Icons.schedule, label: '$hourCount 小时有录像'),
-        ],
-      ),
-    );
-  }
-}
-
-/// 一天 24 格的小时条：点哪一小时就从该整点开始播放。
-class _HourStrip extends StatelessWidget {
-  const _HourStrip({
-    required this.hours,
-    required this.selectedHour,
-    required this.onPick,
-  });
-
-  final List<String> hours;
-  final int? selectedHour;
-  final ValueChanged<String> onPick;
-
-  @override
-  Widget build(BuildContext context) {
-    final byHour = <int, String>{};
-    for (final name in hours) {
-      final start = parseHourDir(name);
-      if (start == null) continue;
-      byHour[cstTimeOfEpoch(start).hour] = name;
-    }
-    return Row(
-      children: [
-        for (var hour = 0; hour < 24; hour++) ...[
-          if (hour > 0) const SizedBox(width: 4),
-          Expanded(
-            child: _HourCell(
-              hour: hour,
-              dir: byHour[hour],
-              selected:
-                  byHour[hour] != null &&
-                  selectedHour != null &&
-                  parseHourDir(byHour[hour]!) == selectedHour,
-              onTap: byHour[hour] == null ? null : () => onPick(byHour[hour]!),
-            ),
-          ),
-        ],
-      ],
-    );
-  }
-}
-
-class _HourCell extends StatelessWidget {
-  const _HourCell({
-    required this.hour,
-    required this.dir,
-    required this.selected,
-    required this.onTap,
-  });
-
-  final int hour;
-  final String? dir;
-  final bool selected;
-  final VoidCallback? onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final hasRecording = dir != null;
-    final label = hour.toString().padLeft(2, '0');
-    final foreground = selected
-        ? const Color(0xFF04221C)
-        : hasRecording
-        ? AppColors.text
-        : AppColors.faint;
-    return Tooltip(
-      message: hasRecording ? '$label:00 · 有录像' : '$label:00 · 无录像',
-      waitDuration: const Duration(milliseconds: 420),
-      child: Material(
-        color: selected
-            ? AppColors.mint
-            : hasRecording
-            ? Color.alphaBlend(
-                AppColors.mint.withValues(alpha: 0.05),
-                AppColors.panelAlt,
-              )
-            : Colors.transparent,
-        borderRadius: BorderRadius.circular(8),
-        child: InkWell(
-          borderRadius: BorderRadius.circular(8),
-          onTap: onTap,
-          hoverColor: AppColors.mint.withValues(alpha: 0.08),
-          child: Container(
-            height: 46,
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(8),
-              border: Border.all(
-                color: selected
-                    ? AppColors.mint
-                    : hasRecording
-                    ? AppColors.mint.withValues(alpha: 0.24)
-                    : AppColors.border.withValues(alpha: 0.35),
-              ),
-            ),
-            child: Stack(
-              alignment: Alignment.center,
-              children: [
-                Text(
-                  label,
-                  style: TextStyle(
-                    fontSize: 12.5,
-                    fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-                    letterSpacing: 0.2,
-                    color: foreground,
-                    fontFeatures: const [FontFeature.tabularFigures()],
-                  ),
-                ),
-                if (hasRecording)
-                  Positioned(
-                    top: 5,
-                    right: 5,
-                    child: Container(
-                      width: 4,
-                      height: 4,
-                      decoration: BoxDecoration(
-                        color: selected
-                            ? const Color(0xFF04221C)
-                            : AppColors.mint,
-                        shape: BoxShape.circle,
-                      ),
-                    ),
-                  ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _IdleStage extends StatelessWidget {
-  const _IdleStage();
+class _ErrorBanner extends StatelessWidget {
+  const _ErrorBanner({required this.message, required this.onClose});
+  final String message;
+  final VoidCallback onClose;
 
   @override
   Widget build(BuildContext context) => Container(
+    width: double.infinity,
+    padding: const EdgeInsets.fromLTRB(20, 8, 12, 8),
     decoration: BoxDecoration(
-      color: const Color(0xFF070B10),
-      borderRadius: BorderRadius.circular(18),
-      border: Border.all(color: AppColors.border),
-    ),
-    child: Center(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Container(
-            width: 58,
-            height: 58,
-            decoration: BoxDecoration(
-              color: AppColors.mintDeep,
-              shape: BoxShape.circle,
-              border: Border.all(color: AppColors.mint.withValues(alpha: 0.35)),
-            ),
-            child: const Icon(
-              Icons.play_arrow_rounded,
-              size: 28,
-              color: AppColors.mint,
-            ),
-          ),
-          const SizedBox(height: 16),
-          Text('选一个小时开始回看', style: Theme.of(context).textTheme.titleMedium),
-          const SizedBox(height: 5),
-          Text(
-            '上方是这一天有录像的时段，点一下就从整点连续播放',
-            style: Theme.of(context).textTheme.bodySmall,
-          ),
-        ],
-      ),
-    ),
-  );
-}
-
-class _MetaPill extends StatelessWidget {
-  const _MetaPill({required this.icon, required this.label});
-  final IconData icon;
-  final String label;
-
-  @override
-  Widget build(BuildContext context) => Container(
-    padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
-    decoration: BoxDecoration(
-      color: AppColors.bgSoft,
-      borderRadius: BorderRadius.circular(999),
-      border: Border.all(color: AppColors.border),
+      color: AppColors.danger.withValues(alpha: 0.08),
+      border: const Border(bottom: BorderSide(color: AppColors.border)),
     ),
     child: Row(
-      mainAxisSize: MainAxisSize.min,
       children: [
-        Icon(icon, size: 12, color: AppColors.faint),
-        const SizedBox(width: 5),
-        Text(
-          label,
-          style: const TextStyle(fontSize: 10.5, color: AppColors.muted),
+        const Icon(Icons.error_outline, size: 17, color: AppColors.danger),
+        const SizedBox(width: 10),
+        Expanded(
+          child: Text(
+            message,
+            style: const TextStyle(color: AppColors.danger, fontSize: 12),
+          ),
+        ),
+        IconButton(
+          tooltip: '关闭',
+          visualDensity: VisualDensity.compact,
+          icon: const Icon(Icons.close, size: 16),
+          onPressed: onClose,
         ),
       ],
     ),
   );
-}
-
-class _CalendarPanel extends StatelessWidget {
-  const _CalendarPanel({
-    required this.month,
-    required this.selectedDate,
-    required this.controller,
-    required this.onPrevMonth,
-    required this.onNextMonth,
-    required this.onToday,
-    required this.onSelectDate,
-    required this.dayKey,
-  });
-
-  final DateTime month;
-  final DateTime? selectedDate;
-  final SessionController controller;
-  final VoidCallback onPrevMonth;
-  final VoidCallback onNextMonth;
-  final VoidCallback onToday;
-  final ValueChanged<DateTime> onSelectDate;
-  final int Function(DateTime) dayKey;
-
-  @override
-  Widget build(BuildContext context) {
-    final firstWeekday = DateTime(month.year, month.month).weekday - 1;
-    final dayCount = DateTime(month.year, month.month + 1, 0).day;
-    final (recordingDays, recordingHours) = _monthStats();
-    return Container(
-      decoration: BoxDecoration(
-        color: AppColors.panel.withValues(alpha: 0.86),
-        borderRadius: BorderRadius.circular(AppRadius.large),
-        border: Border.all(color: AppColors.border),
-      ),
-      padding: const EdgeInsets.fromLTRB(16, 14, 16, 10),
-      child: Column(
-        children: [
-          Row(
-            children: [
-              _MonthButton(icon: Icons.chevron_left, onTap: onPrevMonth),
-              Expanded(
-                child: Column(
-                  children: [
-                    Text(
-                      '${month.year} 年 ${month.month} 月',
-                      style: Theme.of(context).textTheme.titleMedium,
-                    ),
-                    Text(
-                      '选择有录像的日期',
-                      style: Theme.of(context).textTheme.labelSmall,
-                    ),
-                  ],
-                ),
-              ),
-              _MonthButton(icon: Icons.chevron_right, onTap: onNextMonth),
-            ],
-          ),
-          const SizedBox(height: 6),
-          Row(
-            children: [
-              for (final day in ['一', '二', '三', '四', '五', '六', '日'])
-                Expanded(
-                  child: Center(
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 6),
-                      child: Text(
-                        day,
-                        style: const TextStyle(
-                          fontSize: 11,
-                          color: AppColors.faint,
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-            ],
-          ),
-          Expanded(
-            child: GridView.builder(
-              padding: const EdgeInsets.only(top: 2),
-              physics: const ClampingScrollPhysics(),
-              itemCount: firstWeekday + dayCount,
-              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                crossAxisCount: 7,
-                childAspectRatio: 0.9,
-                mainAxisSpacing: 3,
-                crossAxisSpacing: 3,
-              ),
-              itemBuilder: (context, index) {
-                if (index < firstWeekday) return const SizedBox.shrink();
-                final number = index - firstWeekday + 1;
-                final day = DateTime(month.year, month.month, number);
-                final count = controller.hoursByDate[dayKey(day)]?.length ?? 0;
-                final chosen =
-                    selectedDate != null &&
-                    dayKey(selectedDate!) == dayKey(day);
-                final today = DateTime.now();
-                final isToday = dayKey(today) == dayKey(day);
-                return _DayCell(
-                  number: number,
-                  hours: count,
-                  chosen: chosen,
-                  isToday: isToday,
-                  onTap: count == 0 ? null : () => onSelectDate(day),
-                );
-              },
-            ),
-          ),
-          const Divider(height: 18),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-            decoration: BoxDecoration(
-              color: AppColors.bgSoft,
-              borderRadius: BorderRadius.circular(11),
-              border: Border.all(color: AppColors.border),
-            ),
-            child: Row(
-              children: [
-                Expanded(
-                  child: _CalStat(label: '本月录像', value: '$recordingDays 天'),
-                ),
-                Container(width: 1, height: 24, color: AppColors.border),
-                Expanded(
-                  child: _CalStat(label: '累计时段', value: '$recordingHours 小时'),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 8),
-          Row(
-            children: [
-              const Icon(
-                Icons.folder_outlined,
-                size: 15,
-                color: AppColors.faint,
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Text(
-                      '录像根目录',
-                      style: TextStyle(fontSize: 12, color: AppColors.text),
-                    ),
-                    Text(
-                      controller.rootPath.isEmpty
-                          ? '共享根目录'
-                          : controller.rootPath,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        fontSize: 10.5,
-                        color: AppColors.faint,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              TextButton(
-                onPressed: onToday,
-                style: TextButton.styleFrom(
-                  minimumSize: const Size(0, 30),
-                  padding: const EdgeInsets.symmetric(horizontal: 10),
-                  textStyle: const TextStyle(
-                    fontFamily: 'Microsoft YaHei UI',
-                    fontSize: 11,
-                  ),
-                ),
-                child: const Text('本月'),
-              ),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-
-  (int, int) _monthStats() {
-    var days = 0;
-    var hours = 0;
-    for (final entry in controller.hoursByDate.entries) {
-      final year = entry.key ~/ 10000;
-      final monthValue = entry.key ~/ 100 % 100;
-      if (year != month.year || monthValue != month.month) continue;
-      days++;
-      hours += entry.value.length;
-    }
-    return (days, hours);
-  }
-}
-
-class _CalStat extends StatelessWidget {
-  const _CalStat({required this.label, required this.value});
-  final String label;
-  final String value;
-
-  @override
-  Widget build(BuildContext context) => Column(
-    children: [
-      Text(
-        value,
-        style: const TextStyle(
-          fontSize: 13,
-          fontWeight: FontWeight.w600,
-          color: AppColors.text,
-        ),
-      ),
-      const SizedBox(height: 1),
-      Text(label, style: const TextStyle(fontSize: 10, color: AppColors.faint)),
-    ],
-  );
-}
-
-class _MonthButton extends StatelessWidget {
-  const _MonthButton({required this.icon, required this.onTap});
-  final IconData icon;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) => Material(
-    color: AppColors.bgSoft,
-    borderRadius: BorderRadius.circular(9),
-    child: InkWell(
-      borderRadius: BorderRadius.circular(9),
-      onTap: onTap,
-      child: SizedBox(
-        width: 30,
-        height: 30,
-        child: Icon(icon, size: 18, color: AppColors.muted),
-      ),
-    ),
-  );
-}
-
-class _DayCell extends StatelessWidget {
-  const _DayCell({
-    required this.number,
-    required this.hours,
-    required this.chosen,
-    required this.isToday,
-    required this.onTap,
-  });
-
-  final int number;
-  final int hours;
-  final bool chosen;
-  final bool isToday;
-  final VoidCallback? onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final enabled = hours > 0;
-    final background = chosen
-        ? AppColors.mint
-        : enabled
-        ? AppColors.panelAlt
-        : Colors.transparent;
-    final border = chosen
-        ? Border.all(color: AppColors.mint)
-        : Border.all(color: enabled ? AppColors.border : Colors.transparent);
-    return Tooltip(
-      message: enabled ? '$hours 小时录像' : '无录像',
-      waitDuration: const Duration(milliseconds: 450),
-      child: Material(
-        color: background,
-        borderRadius: BorderRadius.circular(9),
-        child: InkWell(
-          borderRadius: BorderRadius.circular(9),
-          onTap: onTap,
-          hoverColor: AppColors.mint.withValues(alpha: 0.08),
-          child: Container(
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(9),
-              border: border,
-            ),
-            padding: const EdgeInsets.all(2),
-            child: FittedBox(
-              fit: BoxFit.scaleDown,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Text(
-                    '$number',
-                    style: TextStyle(
-                      height: 1.1,
-                      fontSize: 13,
-                      fontWeight: chosen ? FontWeight.w700 : FontWeight.w500,
-                      color: chosen
-                          ? const Color(0xFF04221C)
-                          : enabled
-                          ? AppColors.text
-                          : AppColors.faint,
-                    ),
-                  ),
-                  if (enabled) ...[
-                    const SizedBox(height: 3),
-                    Text(
-                      '$hours 小时',
-                      style: TextStyle(
-                        height: 1.15,
-                        fontSize: 8.5,
-                        letterSpacing: 0.1,
-                        color: chosen
-                            ? const Color(0xFF04221C).withValues(alpha: 0.55)
-                            : AppColors.faint,
-                      ),
-                    ),
-                  ] else if (isToday)
-                    Container(
-                      width: 3,
-                      height: 3,
-                      margin: const EdgeInsets.only(top: 3),
-                      decoration: const BoxDecoration(
-                        color: AppColors.amber,
-                        shape: BoxShape.circle,
-                      ),
-                    ),
-                ],
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _DeviceSelector extends StatelessWidget {
-  const _DeviceSelector({required this.controller, required this.onChanged});
-  final SessionController controller;
-  final VoidCallback onChanged;
-
-  @override
-  Widget build(BuildContext context) {
-    final devices = controller.devices;
-    if (devices.isEmpty) return const SizedBox.shrink();
-    final current = controller.device ?? devices.first;
-    return PopupMenuButton<String>(
-      tooltip: '切换摄像头',
-      initialValue: controller.device,
-      position: PopupMenuPosition.under,
-      color: AppColors.panelAlt,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(AppRadius.small),
-        side: const BorderSide(color: AppColors.border),
-      ),
-      onSelected: (value) async {
-        if (value == controller.device) return;
-        try {
-          await controller.selectDevice(value);
-          controller.saveLastDevice(value);
-          onChanged();
-        } catch (e) {
-          if (context.mounted) {
-            ScaffoldMessenger.of(context)
-                .showSnackBar(SnackBar(content: Text('切换摄像头失败：$e')));
-          }
-        }
-      },
-      itemBuilder: (context) => [
-        for (final mac in devices)
-          PopupMenuItem<String>(
-            value: mac,
-            height: 40,
-            child: Row(
-              children: [
-                Icon(
-                  mac == controller.device
-                      ? Icons.check
-                      : Icons.videocam_outlined,
-                  size: 15,
-                  color: mac == controller.device
-                      ? AppColors.mint
-                      : AppColors.muted,
-                ),
-                const SizedBox(width: 9),
-                Text(
-                  mac,
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: mac == controller.device
-                        ? AppColors.text
-                        : AppColors.muted,
-                  ),
-                ),
-              ],
-            ),
-          ),
-      ],
-      child: Container(
-        margin: const EdgeInsets.symmetric(vertical: 9, horizontal: 6),
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-        decoration: BoxDecoration(
-          color: AppColors.bgSoft,
-          borderRadius: BorderRadius.circular(999),
-          border: Border.all(color: AppColors.borderStrong),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Icon(
-              Icons.videocam_outlined,
-              size: 15,
-              color: AppColors.mint,
-            ),
-            const SizedBox(width: 8),
-            Text(
-              current,
-              style: const TextStyle(
-                fontSize: 12,
-                color: AppColors.text,
-                letterSpacing: 0.4,
-              ),
-            ),
-            const SizedBox(width: 6),
-            const Icon(Icons.expand_more, size: 16, color: AppColors.muted),
-          ],
-        ),
-      ),
-    );
-  }
 }

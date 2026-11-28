@@ -119,6 +119,17 @@ class ClipCache {
     return _totalBytes;
   }
 
+  /// 清空内存索引后重新扫盘，返回真实占用（外部删除或上次统计之后使用）。
+  Future<int> rescan() async {
+    _sizes.clear();
+    _lastUsed.clear();
+    _totalBytes = 0;
+    _loaded = false;
+    _loadFuture = null;
+    await _loadCache();
+    return _totalBytes;
+  }
+
   Future<void> clear({
     void Function(int deleted, int total)? onProgress,
   }) async {

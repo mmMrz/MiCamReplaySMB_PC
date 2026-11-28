@@ -71,10 +71,16 @@ int? parseHourDir(String name) {
 bool isMacName(String name) => _macRe.hasMatch(name);
 
 /// 共享内相对路径拼接：去掉首尾斜杠、忽略空片段，统一用正斜杠。
+///
+/// SMB 路径分隔符只能是 `/`，文件名里也不会出现 `\`，所以中间的 Windows 风格
+/// 分隔符一并换成 `/`，避免界面与日志里出现两种写法。
 String joinSmbPath(Iterable<String> parts) {
   final cleaned = <String>[];
   for (final part in parts) {
-    final value = part.replaceAll(RegExp(r'^[/\\]+|[/\\]+$'), '');
+    final value = part
+        .replaceAll(RegExp(r'^[/\\]+|[/\\]+$'), '')
+        .replaceAll('\\', '/')
+        .replaceAll(RegExp(r'/+'), '/');
     if (value.isNotEmpty) cleaned.add(value);
   }
   return cleaned.join('/');

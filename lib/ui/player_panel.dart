@@ -65,9 +65,15 @@ class _PlayerPanelState extends State<PlayerPanel> {
 
   bool _handleKey(KeyEvent event) {
     if (event is! KeyDownEvent) return false;
+    // 设置页/对话框盖在本页之上时不再抢键盘，避免打字或按空格误触发播放。
+    if (!(ModalRoute.of(context)?.isCurrent ?? true)) return false;
     final key = event.logicalKey;
     if (key == LogicalKeyboardKey.space) {
-      _player.togglePlayback();
+      if (_player.error != null && !_player.busy) {
+        _player.retry();
+      } else {
+        _player.togglePlayback();
+      }
     } else if (key == LogicalKeyboardKey.arrowLeft ||
         key == LogicalKeyboardKey.keyJ) {
       _player.seekRelative(-10);

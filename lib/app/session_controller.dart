@@ -104,15 +104,8 @@ class SessionController extends ChangeNotifier {
     return all.isEmpty ? null : all.first;
   }
 
-  String savedRootFor(String server, String share) {
-    final saved = _config.load();
-    if (saved.server == server &&
-        saved.share == share &&
-        saved.rootPath.isNotEmpty) {
-      return saved.rootPath;
-    }
-    return saved.rootFor(server, share);
-  }
+  String savedRootFor(String server, String share) =>
+      _config.load().rootFor(server, share);
 
   String savedDeviceFor(String server, String share) =>
       _config.load().deviceFor(server, share);
@@ -166,21 +159,13 @@ class SessionController extends ChangeNotifier {
   }
 
   Future<void> setCacheMaxBytes(int value) async {
-    final old = _config.load();
-    _config.save(
-      AppConfig(
-        server: old.server,
-        share: old.share,
-        rootPath: old.rootPath,
-        lastDevice: old.lastDevice,
-        cacheMaxBytes: value,
-        roots: old.roots,
-        devices: old.devices,
-      ),
-    );
+    _config.save(_config.load().copyWith(cacheMaxBytes: value));
     _cache.maxBytes = value;
     await _cache.enforceLimit();
   }
+
+  /// 重新扫盘统计缓存占用（外部删除/上次统计后新增时用）。
+  Future<int> refreshCacheSize() => _cache.rescan();
 
   Future<void> clearCache({
     void Function(int deleted, int total)? onProgress,
@@ -192,8 +177,14 @@ class SessionController extends ChangeNotifier {
     return PlayerController(
       engine: MediaKitVideoEngine(),
       cache: _cache,
-      smb: _smb,
-      session: current,
+      download: (remotePath, destination, cancelToken, onProgress) =>
+          _smb.download(
+            current,
+            remotePath,
+            destination,
+            cancelToken: cancelToken,
+            onProgress: onProgress,
+          ),
     );
   }
 

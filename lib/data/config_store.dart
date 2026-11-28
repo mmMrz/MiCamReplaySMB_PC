@@ -45,6 +45,17 @@ class AppConfig {
     return connectionKey(this.server, this.share) == key ? lastDevice : '';
   }
 
+  /// 只改缓存上限，其余字段（含按连接保存的根目录/设备）原样保留。
+  AppConfig copyWith({int? cacheMaxBytes}) => AppConfig(
+    server: server,
+    share: share,
+    rootPath: rootPath,
+    lastDevice: lastDevice,
+    cacheMaxBytes: cacheMaxBytes ?? this.cacheMaxBytes,
+    roots: roots,
+    devices: devices,
+  );
+
   AppConfig withConnection({
     required String server,
     required String share,

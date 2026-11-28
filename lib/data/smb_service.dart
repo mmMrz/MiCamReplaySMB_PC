@@ -73,9 +73,16 @@ class SmbService {
       rethrow;
     }
     final previous = _sessions[session.id];
+    final active = currentSession;
     _sessions[session.id] = session;
     _activeSessionId = session.id;
+    // 新会话建好之后再释放旧 pool：同一共享就替换，换服务器则关掉上一条，
+    // 避免同时留着两条 SMB 连接把 worker 与句柄耗光。
     if (previous != null) unawaited(_disconnectQuietly(previous.pool));
+    if (active != null && active.id != session.id) {
+      _sessions.remove(active.id);
+      unawaited(_disconnectQuietly(active.pool));
+    }
     return session;
   }
 
