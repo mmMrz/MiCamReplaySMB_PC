@@ -44,6 +44,10 @@ class _LibraryPageState extends State<LibraryPage> {
     super.initState();
     final date = _controller.selectedDate ?? DateTime.now();
     _month = DateTime(date.year, date.month);
+    // 进入主界面后自动播最近一天的最新一小时；等首帧结束再触发，避免在 build 中改状态。
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _autoPlayClosest();
+    });
   }
 
   int _key(DateTime date) => date.year * 10000 + date.month * 100 + date.day;
@@ -61,6 +65,13 @@ class _LibraryPageState extends State<LibraryPage> {
     if (hours.isEmpty) return;
     // 选完日期直接播当天第一个时段，省一次点击。
     await _selectHour(hours.first);
+  }
+
+  /// 首次进入主界面：自动选中离现在最近的日期并播当天最晚的一小时。
+  Future<void> _autoPlayClosest() async {
+    // 未连接时（例如界面测试）没有真实录像，不做任何自动操作。
+    if (!_controller.connected) return;
+    await _playClosest();
   }
 
   Future<void> _selectHour(String dir) async {
@@ -126,17 +137,27 @@ class _LibraryPageState extends State<LibraryPage> {
     if (mounted) Navigator.of(context).popUntil((route) => route.isFirst);
   }
 
-  /// 跳到最近一天并直接播当天最后一小时；没有录像时给明确提示，
-  /// 避免按钮看起来"点了没反应"。
-  Future<void> _jumpToLatest() async {
+  /// 跳到离现在最近的日期并直接播当天最晚一小时；按钮点击时无录像给明确提示。
+  Future<void> _jumpToLatest() => _playClosest(notifyEmpty: true);
+
+  Future<void> _playClosest({bool notifyEmpty = false}) async {
     final keys = _controller.hoursByDate.keys;
     if (keys.isEmpty) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(const SnackBar(content: Text('这台摄像头还没有录像。')));
+      if (notifyEmpty && mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('这台摄像头还没有录像。')));
+      }
       return;
     }
-    final latest = keys.reduce((a, b) => a > b ? a : b);
-    final date = DateTime(latest ~/ 10000, latest ~/ 100 % 100, latest % 100);
+    final now = DateTime.now();
+    final date = keys
+        .map((key) => DateTime(key ~/ 10000, key ~/ 100 % 100, key % 100))
+        .reduce(
+          (a, b) =>
+              b.difference(now).inDays.abs() < a.difference(now).inDays.abs()
+              ? b
+              : a,
+        );
     _closePlayer();
     await _controller.selectDate(date);
     if (!mounted) return;
