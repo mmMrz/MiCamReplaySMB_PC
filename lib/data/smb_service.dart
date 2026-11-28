@@ -45,19 +45,24 @@ class SmbService {
     if (host.isEmpty || shareName.isEmpty) {
       throw const SmbFailure('请填写服务器地址和共享名。');
     }
+    final connecting = smb.Smb2Pool.connect(
+      host: host,
+      share: shareName,
+      user: username == null || username.trim().isEmpty
+          ? null
+          : username.trim(),
+      password: username == null || username.trim().isEmpty
+          ? null
+          : (password ?? ''),
+      workers: 2,
+    );
     final pool = await _guard(
-      () => smb.Smb2Pool.connect(
-        host: host,
-        share: shareName,
-        user: username == null || username.trim().isEmpty
-            ? null
-            : username.trim(),
-        password: username == null || username.trim().isEmpty
-            ? null
-            : (password ?? ''),
-        workers: 2,
-      ),
+      () => connecting,
       timeout: const Duration(seconds: 12),
+      onTimeout: () {
+        // timeout 不会取消底层连接：等它真正建立后再关掉，避免连接池泄漏。
+        connecting.then(_disconnectQuietly).ignore();
+      },
     );
     final session = SmbSession(
       '${host.toLowerCase()}|$shareName',
@@ -166,11 +171,16 @@ class SmbService {
     return joinSmbPath([normalized]);
   }
 
-  Future<T> _guard<T>(Future<T> Function() action, {Duration? timeout}) async {
+  Future<T> _guard<T>(
+    Future<T> Function() action, {
+    Duration? timeout,
+    void Function()? onTimeout,
+  }) async {
     try {
       final future = action();
       return await (timeout == null ? future : future.timeout(timeout));
     } on TimeoutException {
+      onTimeout?.call();
       throw const SmbFailure('操作超时：请确认 NAS 在线且 445 端口可达。');
     } on SocketException {
       throw const SmbFailure('无法连接到服务器：请检查地址、网络和 445 端口。');

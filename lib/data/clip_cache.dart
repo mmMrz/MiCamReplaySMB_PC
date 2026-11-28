@@ -21,6 +21,11 @@ class ClipCache {
   bool _loaded = false;
   int _totalBytes = 0;
 
+  /// 扫描时无法读取的条目数；大于 0 表示占用统计可能偏低。
+  int _scanSkipped = 0;
+
+  bool get scanIncomplete => _scanSkipped > 0;
+
   /// 清空缓存时自增；在途下载发现代际变化后放弃提交，避免“清完又冒出来”。
   int _generation = 0;
 
@@ -199,6 +204,7 @@ class ClipCache {
   }
 
   Future<void> _scanCache() async {
+    _scanSkipped = 0;
     try {
       if (!await root.exists()) return;
       await for (final entity in root.list(
@@ -220,11 +226,13 @@ class ClipCache {
           _lastUsed[entity.path] = stat.modified;
           _totalBytes += stat.size;
         } catch (_) {
-          // 单个文件读不到不影响整体索引。
+          // 单个文件读不到不影响整体索引，但说明统计不完整。
+          _scanSkipped++;
         }
       }
     } catch (_) {
-      // 目录不存在/无权限时按空缓存处理。
+      // 目录不存在/无权限时按空缓存处理，并标记统计不完整。
+      _scanSkipped++;
     } finally {
       _loaded = true;
       _loadFuture = null;

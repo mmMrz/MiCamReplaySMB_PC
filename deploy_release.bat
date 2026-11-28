@@ -5,6 +5,7 @@ title Deploy MiCamReplay
 
 set "SOURCE=%CD%\build\windows\x64\runner\Release"
 set "DEST=G:\My Program Files\MiCamReplay"
+if not "%~1"=="" set "DEST=%~1"
 
 if not exist "%SOURCE%\micam_replay_pc.exe" (
   echo Release build not found:

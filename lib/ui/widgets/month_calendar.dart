@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../domain/time_axis.dart';
 import '../app_theme.dart';
 
 /// 左栏月历：只有存在录像的日期可点，格子下行是当天真实小时数（不封顶）。
@@ -33,6 +34,10 @@ class MonthCalendarPanel extends StatelessWidget {
   Widget build(BuildContext context) {
     final firstWeekday = DateTime(month.year, month.month).weekday - 1;
     final dayCount = DateTime(month.year, month.month + 1, 0).day;
+    // “今天”按录像使用的 UTC+8 口径，和日期键保持一致。
+    final todayKey = dayKey(
+      cstTimeOfEpoch(DateTime.now().millisecondsSinceEpoch ~/ 1000),
+    );
     final (recordingDays, recordingHours) = _monthStats();
     return Container(
       decoration: BoxDecoration(
@@ -102,7 +107,7 @@ class MonthCalendarPanel extends StatelessWidget {
                 final chosen =
                     selectedDate != null &&
                     dayKey(selectedDate!) == dayKey(day);
-                final isToday = dayKey(DateTime.now()) == dayKey(day);
+                final isToday = todayKey == dayKey(day);
                 return _DayCell(
                   number: number,
                   hours: count,

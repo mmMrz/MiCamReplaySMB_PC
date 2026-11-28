@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../app/player_controller.dart';
 import '../app/session_controller.dart';
 import '../domain/naming.dart';
+import '../domain/time_axis.dart';
 import 'app_theme.dart';
 import 'player_panel.dart';
 import 'settings_page.dart';
@@ -54,7 +55,7 @@ class _LibraryPageState extends State<LibraryPage> {
   @override
   void initState() {
     super.initState();
-    final date = _controller.selectedDate ?? DateTime.now();
+    final date = _controller.selectedDate ?? _cstToday();
     _month = DateTime(date.year, date.month);
     // 进入界面即等价于点一次“回到最近录像”：直接播最近一小时。
     // 未连接（如界面测试）或没有录像时静默跳过，不打扰用户。
@@ -65,6 +66,10 @@ class _LibraryPageState extends State<LibraryPage> {
   }
 
   int _key(DateTime date) => date.year * 10000 + date.month * 100 + date.day;
+
+  /// “今天”必须按录像使用的 UTC+8 口径计算，否则非 UTC+8 的电脑会选错日期。
+  DateTime _cstToday() =>
+      cstTimeOfEpoch(DateTime.now().millisecondsSinceEpoch ~/ 1000);
 
   /// 换日期/设备时先停掉当前播放：旧小时的片段列表已经不再对应当前选择。
   void _closePlayer() {
@@ -328,7 +333,7 @@ class _LibraryPageState extends State<LibraryPage> {
                               ),
                             ),
                             onToday: () {
-                              final now = DateTime.now();
+                              final now = _cstToday();
                               setState(
                                 () => _month = DateTime(now.year, now.month),
                               );

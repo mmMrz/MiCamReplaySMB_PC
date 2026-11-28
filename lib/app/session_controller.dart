@@ -50,6 +50,7 @@ class SessionController extends ChangeNotifier {
   }
 
   String get cachePath => _cache.root.path;
+  bool get cacheScanIncomplete => _cache.scanIncomplete;
 
   List<RecentConnection> get recentConnections => [
     for (final item in _connections.load())

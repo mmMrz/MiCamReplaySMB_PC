@@ -181,6 +181,16 @@ class _SettingsPageState extends State<SettingsPage> {
                             minHeight: 5,
                           ),
                         ),
+                        if (widget.controller.cacheScanIncomplete) ...[
+                          const SizedBox(height: 8),
+                          const Text(
+                            '部分缓存文件无法读取，占用统计可能偏低。',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              color: AppColors.amber,
+                            ),
+                          ),
+                        ],
                       ],
                     ),
                   ),

@@ -217,7 +217,9 @@ class PlayerController extends ChangeNotifier {
       _showGapNotice(ruler.gapBefore(index));
     }
 
-    if (index == clipIndex && error == null) {
+    // 有加载在途时不能走“同片段快路径”：旧请求可能稍后切到别的片段，
+    // 把刚定位的位置覆盖掉。此时统一走 _open，用下载令牌让最新请求胜出。
+    if (index == clipIndex && error == null && !busy) {
       _handledCompletedIndex = -1;
       clipPosition = offset;
       await _enqueue(() => engine.seek(offset));
@@ -332,7 +334,7 @@ class PlayerController extends ChangeNotifier {
         () => engine.open(file.path, startAt: offset, autoplay: autoplay),
       );
       if (_shutDown || _downloadToken != token) return;
-      await engine.setVolume(_volume);
+      await _enqueue(() => engine.setVolume(_volume));
       if (_shutDown) return;
       clipIndex = index;
       clipPosition = offset;
