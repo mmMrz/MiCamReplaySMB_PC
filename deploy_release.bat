@@ -30,6 +30,8 @@ echo.
 robocopy "%SOURCE%" "%DEST%" /E /IS /IT /COPY:DAT /DCOPY:DAT /R:2 /W:1
 if errorlevel 8 goto copy_failed
 
+copy /y "%CD%\windows\runner\resources\app_icon.ico" "%DEST%\app_icon.ico" >nul
+
 echo.
 echo Deployment completed successfully.
 pause
