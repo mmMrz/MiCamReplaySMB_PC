@@ -8,25 +8,19 @@ import '../app/video_engine.dart';
 
 /// libmpv（media_kit）实现。HEVC 由 libmpv 自带解码器处理，不依赖系统扩展。
 ///
-/// 换段采用“双播放器预加载”：新片段在后台静音起播，等第一帧真正解出来之后
-/// 再把画面切到前台，旧播放器继续显示上一帧直到切换完成，避免跨分钟时黑闪。
+/// 换段采用“双播放器 + 常驻双纹理”：
+/// - 两个播放器各有一个始终挂在界面上的 Video，隐藏的那个继续保持纹理有效；
+/// - 新片段在隐藏播放器里静音起播，等首帧真正解出来后再切换显示；
+/// - 全程不销毁、不重建 Video 组件，避免切换瞬间纹理为空导致闪黑。
 class MediaKitVideoEngine implements VideoEngine, VideoEngineSurface {
   MediaKitVideoEngine() {
-    _activeController = VideoController(_active);
-    _visible.value = _activeController;
-    _bind(_active);
+    _players = [Player(), Player()];
+    _controllers = [for (final player in _players) VideoController(player)];
+    _bind(_players[0]);
   }
 
-  /// 当前正在显示的播放器。
-  late Player _active = Player();
-  late VideoController _activeController;
-
-  /// 后台预加载中的播放器，尚未显示。
-  Player? _standby;
-  VideoController? _standbyVideo;
-
-  /// 画面当前应绑定哪个播放器；交换播放器时只改这个值。
-  final ValueNotifier<VideoController?> _visible = ValueNotifier(null);
+  late final List<Player> _players;
+  late final List<VideoController> _controllers;
 
   final StreamController<Duration> _position = StreamController.broadcast();
   final StreamController<bool> _playing = StreamController.broadcast();
@@ -35,12 +29,14 @@ class MediaKitVideoEngine implements VideoEngine, VideoEngineSurface {
 
   List<StreamSubscription<dynamic>> _subs = const [];
   double _volume = 100;
+  int _activeSlot = 0;
   bool _hasOpened = false;
   int _openSeq = 0;
   Future<void> _chain = Future.value();
   bool _disposed = false;
 
-  Player _createPlayer() => Player();
+  /// 当前显示第几个播放器的纹理。
+  final ValueNotifier<int> _visibleSlot = ValueNotifier(0);
 
   /// 把事件源切到指定播放器，并补发一次当前状态，避免界面停在旧播放器上。
   void _bind(Player player) {
@@ -74,7 +70,6 @@ class MediaKitVideoEngine implements VideoEngine, VideoEngineSurface {
     bool autoplay = true,
   }) {
     final seq = ++_openSeq;
-    // 串行执行，避免两个 open 同时操作同一个后台播放器。
     final result = _chain.then(
       (_) => _doOpen(seq, filePath, startAt, autoplay),
     );
@@ -93,46 +88,33 @@ class MediaKitVideoEngine implements VideoEngine, VideoEngineSurface {
         ? Media(filePath, start: startAt)
         : Media(filePath);
 
-    // 第一次装载没有旧画面可保留，直接在当前播放器上打开。
-    if (!_hasOpened) {
-      _hasOpened = true;
-      await _waitController(_activeController);
-      await _active.setVolume(0);
-      await _active.open(media, play: true);
-      await _waitFirstFrame(_active);
-      if (!autoplay) await _active.pause();
-      await _active.setVolume(_volume);
-      return;
-    }
+    final target = _hasOpened ? 1 - _activeSlot : _activeSlot;
+    final player = _players[target];
+    final controller = _controllers[target];
 
-    final next = _standby ?? _createPlayer();
-    final nextVideo = _standbyVideo ?? VideoController(next);
-    _standby = next;
-    _standbyVideo = nextVideo;
-
-    // 静音起播：既能把第一帧解出来，又不会和正在显示的旧片段声音重叠。
-    await _waitController(nextVideo);
-    await next.setVolume(0);
-    await next.open(media, play: true);
-    await _waitFirstFrame(next);
+    // 新片段一律在“非当前显示”的播放器里准备，旧画面继续显示。
+    await _waitController(controller);
+    await player.setVolume(0);
+    await player.open(media, play: true);
+    await _waitFirstFrame(player);
     if (_disposed || seq != _openSeq) {
       // 已经有更新的定位请求：本次作废，播放器留在后台待下次复用。
-      await next.pause();
+      await player.pause();
       return;
     }
 
-    final old = _active;
-    _active = next;
-    _activeController = nextVideo;
-    _standby = null;
-    _standbyVideo = null;
+    if (!autoplay) await player.pause();
+    await player.setVolume(_volume);
 
-    _bind(next);
-    _visible.value = nextVideo;
-    if (!autoplay) await next.pause();
-    await next.setVolume(_volume);
-
-    _retire(old);
+    if (_hasOpened && target != _activeSlot) {
+      final old = _players[_activeSlot];
+      _activeSlot = target;
+      // 先停止旧播放器，避免新旧两路声音叠加；它的纹理保留最后一帧。
+      unawaited(old.pause());
+    }
+    _hasOpened = true;
+    _bind(player);
+    _visibleSlot.value = _activeSlot;
   }
 
   /// 等视频输出挂到 Flutter 纹理上，否则可能出现“打开了但没有画面”的竞态。
@@ -157,18 +139,7 @@ class MediaKitVideoEngine implements VideoEngine, VideoEngineSurface {
     }
   }
 
-  /// 旧播放器延后释放：等新播放器的纹理真正上屏后再关闭，避免切换瞬间变黑。
-  void _retire(Player player) {
-    unawaited(() async {
-      try {
-        await player.pause();
-        await Future<void>.delayed(const Duration(milliseconds: 500));
-        await player.dispose();
-      } catch (_) {
-        // 释放失败不影响播放。
-      }
-    }());
-  }
+  Player get _active => _players[_activeSlot];
 
   @override
   Future<void> play() => _active.play();
@@ -182,22 +153,26 @@ class MediaKitVideoEngine implements VideoEngine, VideoEngineSurface {
   Future<void> setVolume(double volume) async {
     _volume = volume.clamp(0, 100);
     await _active.setVolume(_volume);
-    final standby = _standby;
-    if (standby != null) unawaited(standby.setVolume(_volume));
   }
 
   @override
-  Widget buildSurface() => ValueListenableBuilder<VideoController?>(
-    valueListenable: _visible,
-    builder: (context, controller, _) {
-      if (controller == null) return const SizedBox.expand();
-      return Video(
-        // 换播放器时强制换一个新的纹理组件，避免复用旧纹理。
-        key: ValueKey(controller),
-        controller: controller,
-        controls: NoVideoControls,
-      );
-    },
+  Widget buildSurface() => ValueListenableBuilder<int>(
+    valueListenable: _visibleSlot,
+    builder: (context, active, _) => Stack(
+      fit: StackFit.expand,
+      children: [
+        for (var i = 0; i < _controllers.length; i++)
+          Opacity(
+            opacity: i == active ? 1 : 0,
+            // 两个 Video 始终挂载，切换时只改透明度，不重建纹理。
+            child: Video(
+              key: ValueKey(_controllers[i]),
+              controller: _controllers[i],
+              controls: NoVideoControls,
+            ),
+          ),
+      ],
+    ),
   );
 
   @override
@@ -211,9 +186,8 @@ class MediaKitVideoEngine implements VideoEngine, VideoEngineSurface {
     await _playing.close();
     await _completed.close();
     await _error.close();
-    final standby = _standby;
-    _standby = null;
-    await _active.dispose();
-    await standby?.dispose();
+    for (final player in _players) {
+      await player.dispose();
+    }
   }
 }
