@@ -17,6 +17,7 @@ class PlayerControls extends StatelessWidget {
     required this.seconds,
     required this.maximized,
     required this.onToggleMaximize,
+    required this.onScrubStart,
     required this.onPreview,
     required this.onSeek,
   });
@@ -29,6 +30,7 @@ class PlayerControls extends StatelessWidget {
   final double seconds;
   final bool maximized;
   final VoidCallback onToggleMaximize;
+  final ValueChanged<double> onScrubStart;
   final ValueChanged<double> onPreview;
   final ValueChanged<int> onSeek;
 
@@ -94,6 +96,7 @@ class PlayerControls extends StatelessWidget {
                       hourStart: hourStart,
                       position: seconds,
                       cached: player.cachedStatus,
+                      onScrubStart: onScrubStart,
                       onPreview: onPreview,
                       onSeek: onSeek,
                     ),

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 
@@ -35,6 +37,11 @@ class _PlayerPanelState extends State<PlayerPanel> {
   double? _trackPreview;
   bool _maximized = false;
 
+  /// 拖动进度条时的实时定位：节流 250ms，只追最新目标。
+  Timer? _scrubTimer;
+  int? _scrubTarget;
+  bool? _resumeAfterScrub;
+
   @override
   void initState() {
     super.initState();
@@ -55,11 +62,41 @@ class _PlayerPanelState extends State<PlayerPanel> {
   @override
   void dispose() {
     ServicesBinding.instance.keyboard.removeHandler(_handleKey);
+    _scrubTimer?.cancel();
     _player.dispose();
     super.dispose();
   }
 
   double get _seconds => _trackPreview ?? _player.timelineSeconds;
+
+  void _startScrub(double seconds) {
+    _resumeAfterScrub = _player.isPlaying;
+    if (_player.isPlaying) _player.togglePlayback();
+    _previewScrub(seconds);
+  }
+
+  void _previewScrub(double seconds) {
+    setState(() => _trackPreview = seconds);
+    _scrubTarget = widget.hourStart + seconds.floor();
+    _scrubTimer ??= Timer(const Duration(milliseconds: 250), () {
+      _scrubTimer = null;
+      final target = _scrubTarget;
+      _scrubTarget = null;
+      if (!mounted || target == null) return;
+      // 拖动中保持暂停，只在目标位置取画面，松手后再按原状态恢复。
+      unawaited(_player.seekTo(target, autoplay: false));
+    });
+  }
+
+  Future<void> _finishScrub(int epoch) async {
+    _scrubTimer?.cancel();
+    _scrubTimer = null;
+    _scrubTarget = null;
+    final resume = _resumeAfterScrub ?? _player.isPlaying;
+    _resumeAfterScrub = null;
+    await _player.seekTo(epoch, autoplay: resume);
+    if (mounted) setState(() => _trackPreview = null);
+  }
 
   bool _handleKey(KeyEvent event) {
     if (event is! KeyDownEvent) return false;
@@ -111,11 +148,9 @@ class _PlayerPanelState extends State<PlayerPanel> {
           maximized: _maximized,
           onToggleMaximize: () =>
               setState(() => _maximized = WindowFfi.instance.toggleMaximize()),
-          onPreview: (seconds) => setState(() => _trackPreview = seconds),
-          onSeek: (epoch) {
-            setState(() => _trackPreview = null);
-            _player.seekTo(epoch);
-          },
+          onScrubStart: _startScrub,
+          onPreview: _previewScrub,
+          onSeek: _finishScrub,
         ),
       ],
     ),
