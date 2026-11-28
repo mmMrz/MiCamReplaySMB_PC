@@ -121,10 +121,24 @@ class _LibraryPageState extends State<LibraryPage> {
     if (mounted) Navigator.of(context).popUntil((route) => route.isFirst);
   }
 
-  void _jumpToLatest() {
-    final date = _controller.selectedDate;
-    if (date == null) return;
+  /// 跳到最近一天并直接播当天最后一小时；没有录像时给明确提示，
+  /// 避免按钮看起来"点了没反应"。
+  Future<void> _jumpToLatest() async {
+    final keys = _controller.hoursByDate.keys;
+    if (keys.isEmpty) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('这台摄像头还没有录像。')));
+      return;
+    }
+    final latest = keys.reduce((a, b) => a > b ? a : b);
+    final date = DateTime(latest ~/ 10000, latest ~/ 100 % 100, latest % 100);
+    _closePlayer();
+    await _controller.selectDate(date);
+    if (!mounted) return;
     setState(() => _month = DateTime(date.year, date.month));
+    final hours = _controller.hoursFor(date);
+    if (hours.isEmpty) return;
+    await _selectHour(hours.last);
   }
 
   @override
@@ -297,11 +311,7 @@ class _LibraryPageState extends State<LibraryPage> {
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [
-                              _DayHeader(
-                                date: date,
-                                hourCount: hours.length,
-                                deviceCount: _controller.devices.length,
-                              ),
+                              _DayHeader(date: date, hourCount: hours.length),
                               const SizedBox(height: 10),
                               _HourStrip(
                                 hours: hours,
@@ -378,15 +388,10 @@ class _LibraryBackdrop extends StatelessWidget {
 }
 
 class _DayHeader extends StatelessWidget {
-  const _DayHeader({
-    required this.date,
-    required this.hourCount,
-    required this.deviceCount,
-  });
+  const _DayHeader({required this.date, required this.hourCount});
 
   final DateTime? date;
   final int hourCount;
-  final int deviceCount;
 
   static const _weekdays = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
 
@@ -417,19 +422,8 @@ class _DayHeader extends StatelessWidget {
             ),
           ],
           const Spacer(),
-          Wrap(
-            spacing: 8,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              if (hourCount > 0)
-                _MetaPill(icon: Icons.schedule, label: '$hourCount 小时有录像'),
-              if (deviceCount > 0)
-                _MetaPill(
-                  icon: Icons.videocam_outlined,
-                  label: '$deviceCount 台摄像头',
-                ),
-            ],
-          ),
+          if (hourCount > 0)
+            _MetaPill(icon: Icons.schedule, label: '$hourCount 小时有录像'),
         ],
       ),
     );
@@ -969,66 +963,89 @@ class _DeviceSelector extends StatelessWidget {
   Widget build(BuildContext context) {
     final devices = controller.devices;
     if (devices.isEmpty) return const SizedBox.shrink();
-    final child = Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        const Icon(Icons.videocam_outlined, size: 15, color: AppColors.mint),
-        const SizedBox(width: 8),
-        Text(
-          controller.device ?? devices.first,
-          style: const TextStyle(
-            fontSize: 12,
-            color: AppColors.text,
-            letterSpacing: 0.4,
+    final current = controller.device ?? devices.first;
+    return PopupMenuButton<String>(
+      tooltip: '切换摄像头',
+      initialValue: controller.device,
+      position: PopupMenuPosition.under,
+      color: AppColors.panelAlt,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(AppRadius.small),
+        side: const BorderSide(color: AppColors.border),
+      ),
+      onSelected: (value) async {
+        if (value == controller.device) return;
+        try {
+          await controller.selectDevice(value);
+          controller.saveLastDevice(value);
+          onChanged();
+        } catch (e) {
+          if (context.mounted) {
+            ScaffoldMessenger.of(context)
+                .showSnackBar(SnackBar(content: Text('切换摄像头失败：$e')));
+          }
+        }
+      },
+      itemBuilder: (context) => [
+        for (final mac in devices)
+          PopupMenuItem<String>(
+            value: mac,
+            height: 40,
+            child: Row(
+              children: [
+                Icon(
+                  mac == controller.device
+                      ? Icons.check
+                      : Icons.videocam_outlined,
+                  size: 15,
+                  color: mac == controller.device
+                      ? AppColors.mint
+                      : AppColors.muted,
+                ),
+                const SizedBox(width: 9),
+                Text(
+                  mac,
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: mac == controller.device
+                        ? AppColors.text
+                        : AppColors.muted,
+                  ),
+                ),
+              ],
+            ),
           ),
-        ),
-        if (devices.length > 1) ...[
-          const SizedBox(width: 4),
-          const Icon(Icons.expand_more, size: 16, color: AppColors.muted),
-        ],
       ],
-    );
-    final pill = Container(
-      margin: const EdgeInsets.symmetric(vertical: 10, horizontal: 8),
-      padding: EdgeInsets.symmetric(
-        horizontal: 12,
-        vertical: devices.length > 1 ? 0 : 7,
-      ),
-      decoration: BoxDecoration(
-        color: AppColors.bgSoft,
-        borderRadius: BorderRadius.circular(999),
-        border: Border.all(color: AppColors.border),
-      ),
-      child: devices.length > 1
-          ? DropdownButtonHideUnderline(
-              child: DropdownButton<String>(
-                value: controller.device,
-                isDense: true,
-                borderRadius: BorderRadius.circular(12),
-                icon: const SizedBox.shrink(),
-                dropdownColor: AppColors.panelAlt,
-                style: const TextStyle(fontSize: 12, color: AppColors.text),
-                items: [
-                  for (final mac in devices)
-                    DropdownMenuItem(value: mac, child: Text(mac)),
-                ],
-                onChanged: (value) async {
-                  if (value == null) return;
-                  try {
-                    await controller.selectDevice(value);
-                    controller.saveLastDevice(value);
-                    onChanged();
-                  } catch (e) {
-                    if (context.mounted) {
-                      ScaffoldMessenger.of(context)
-                          .showSnackBar(SnackBar(content: Text('切换摄像头失败：$e')));
-                    }
-                  }
-                },
+      child: Container(
+        margin: const EdgeInsets.symmetric(vertical: 9, horizontal: 6),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+        decoration: BoxDecoration(
+          color: AppColors.bgSoft,
+          borderRadius: BorderRadius.circular(999),
+          border: Border.all(color: AppColors.borderStrong),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(
+              Icons.videocam_outlined,
+              size: 15,
+              color: AppColors.mint,
+            ),
+            const SizedBox(width: 8),
+            Text(
+              current,
+              style: const TextStyle(
+                fontSize: 12,
+                color: AppColors.text,
+                letterSpacing: 0.4,
               ),
-            )
-          : child,
+            ),
+            const SizedBox(width: 6),
+            const Icon(Icons.expand_more, size: 16, color: AppColors.muted),
+          ],
+        ),
+      ),
     );
-    return devices.length > 1 ? pill : Center(child: pill);
   }
 }
