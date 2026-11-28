@@ -53,9 +53,14 @@ class _LibraryPageState extends State<LibraryPage> {
     if (_active != null) setState(() => _active = null);
   }
 
-  void _selectDate(DateTime day) {
+  Future<void> _selectDate(DateTime day) async {
     _closePlayer();
-    _controller.selectDate(day);
+    await _controller.selectDate(day);
+    if (!mounted) return;
+    final hours = _controller.hoursFor(day);
+    if (hours.isEmpty) return;
+    // 选完日期直接播当天第一个时段，省一次点击。
+    await _selectHour(hours.first);
   }
 
   Future<void> _selectHour(String dir) async {

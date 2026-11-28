@@ -106,53 +106,64 @@ class _PlayerPanelState extends State<PlayerPanel> {
       builder: (context, _) => Column(
         children: [
           Expanded(
-            child: Container(
-              clipBehavior: Clip.antiAlias,
-              decoration: BoxDecoration(
-                color: const Color(0xFF05070A),
-                borderRadius: BorderRadius.circular(18),
-                border: Border.all(color: AppColors.borderStrong),
-                boxShadow: const [
-                  BoxShadow(
-                    color: Color(0x66000000),
-                    blurRadius: 30,
-                    offset: Offset(0, 14),
+            child: MouseRegion(
+              cursor: _player.canInteract
+                  ? SystemMouseCursors.click
+                  : MouseCursor.defer,
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: _player.canInteract ? _player.togglePlayback : null,
+                child: Container(
+                  clipBehavior: Clip.antiAlias,
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF05070A),
+                    borderRadius: BorderRadius.circular(18),
+                    border: Border.all(color: AppColors.borderStrong),
+                    boxShadow: const [
+                      BoxShadow(
+                        color: Color(0x66000000),
+                        blurRadius: 30,
+                        offset: Offset(0, 14),
+                      ),
+                    ],
                   ),
-                ],
-              ),
-              child: Stack(
-                fit: StackFit.expand,
-                children: [
-                  Center(
-                    child: AspectRatio(
-                      aspectRatio: 16 / 9,
-                      child: _player.surface.buildSurface(),
-                    ),
-                  ),
-                  if (_player.notice != null)
-                    Positioned(
-                      top: 14,
-                      left: 0,
-                      right: 0,
-                      child: Center(
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 14,
-                            vertical: 7,
-                          ),
-                          decoration: BoxDecoration(
-                            color: AppColors.panel.withValues(alpha: 0.92),
-                            borderRadius: BorderRadius.circular(999),
-                            border: Border.all(color: AppColors.borderStrong),
-                          ),
-                          child: Text(
-                            _player.notice!,
-                            style: const TextStyle(fontSize: 12),
-                          ),
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      Center(
+                        child: AspectRatio(
+                          aspectRatio: 16 / 9,
+                          child: _player.surface.buildSurface(),
                         ),
                       ),
-                    ),
-                ],
+                      if (_player.notice != null)
+                        Positioned(
+                          top: 14,
+                          left: 0,
+                          right: 0,
+                          child: Center(
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 14,
+                                vertical: 7,
+                              ),
+                              decoration: BoxDecoration(
+                                color: AppColors.panel.withValues(alpha: 0.92),
+                                borderRadius: BorderRadius.circular(999),
+                                border: Border.all(
+                                  color: AppColors.borderStrong,
+                                ),
+                              ),
+                              child: Text(
+                                _player.notice!,
+                                style: const TextStyle(fontSize: 12),
+                              ),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
               ),
             ),
           ),
